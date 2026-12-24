@@ -3,8 +3,9 @@
 ``platform_registry.plugin_entries()`` materializes every deferred bundled adapter (discord,
 telegram, google_chat SDKs, telegram's i18n catalog: ~0.5 s per cold start). The gateway config /
 env passes must resolve only platforms with activation evidence (config block, env or .env under
-the platform prefix / manifest ``requires_env``, credential pool), and a configured platform —
-env-only included — must still be enabled.
+the platform prefix, or manifest ``requires_env``), and a configured platform, env-only included,
+must still be enabled. Credential-pool records in ``auth.json`` are provider credentials, not
+platform configuration, and must not trigger an import.
 """
 
 import json
@@ -32,11 +33,13 @@ _PROBE = textwrap.dedent("""
 """)
 
 
-def _load(tmp_path, *, config_yaml="", env=None, dotenv=""):
+def _load(tmp_path, *, config_yaml="", env=None, dotenv="", auth_json=None):
     home = tmp_path / ".hermes"
     home.mkdir()
     (home / "config.yaml").write_text(config_yaml, encoding="utf-8")
     (home / ".env").write_text(dotenv, encoding="utf-8")
+    if auth_json is not None:
+        (home / "auth.json").write_text(json.dumps(auth_json), encoding="utf-8")
     # A clean child: the suite process has already imported adapters, and the developer's shell
     # may carry platform env vars that are genuine activation evidence.
     child_env = {k: v for k, v in os.environ.items()
@@ -54,6 +57,31 @@ def test_unconfigured_profile_imports_no_platform_adapter(tmp_path):
     assert result["adapters"] == [], f"unconfigured adapters imported at config load: {result['adapters']}"
     # Still registered (deferred): a later lookup by name imports it on demand.
     assert {"discord", "telegram", "google_chat", "slack"} <= set(result["registered"])
+
+
+@pytest.mark.parametrize("pool", [
+    {"photon": [{"access_token": "x"}]},
+    {"photon": []},
+    {"photon_project": [{"spectrum_project_id": "123", "project_secret": "s"}]},
+    {"photon_user": [{"user_id": "u"}]},
+    {"email": [{"api_key": "k"}]},
+])
+def test_credential_pool_record_is_not_platform_activation_evidence(tmp_path, pool):
+    result = _load(tmp_path, auth_json={"credential_pool": pool})
+    assert result["enabled"] == []
+    assert result["adapters"] == [], f"credential pool record imported adapters: {result['adapters']}"
+
+
+def test_unrelated_credential_pool_record_does_not_import_extra_adapters(tmp_path):
+    result = _load(tmp_path, env={"TELEGRAM_BOT_TOKEN": "123456:fake-token-abcdef"},
+                    auth_json={"credential_pool": {"photon_project": [{"project_secret": "s"}]}})
+    assert result["enabled"] == ["telegram"]
+    assert result["adapters"] == ["telegram"]
+
+
+def test_photon_env_credentials_still_activate_photon(tmp_path):
+    result = _load(tmp_path, dotenv="PHOTON_PROJECT_ID=123\nPHOTON_PROJECT_SECRET=secret\n")
+    assert "photon" in result["adapters"]
 
 
 @pytest.mark.parametrize("case", ["env", "dotenv", "manifest_env"])
