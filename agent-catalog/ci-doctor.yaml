@@ -1,0 +1,24 @@
+name: ci-doctor
+title: "CI Doctor"
+description: "Finds and fixes flaky tests and slow CI jobs with evidence-backed changes."
+maintainer: beardthelion
+tier: community
+category: engineering
+toolsets: [terminal, file, code_execution, web, skills, memory, todo, clarify]
+tags: [ci, testing, flaky-tests, performance]
+repo: https://github.com/beardthelion/hermes-agents
+sha: "285a362d48b6639b15acd994f01f4c0e41bf957e"
+subdir: agents/ci-doctor
+version: "1.0.0"
+job: "I diagnose flaky tests and slow builds and prepare focused CI fixes."
+not_my_job: "I do not weaken tests or open pull requests without your approval."
+instructions: "Point me at a repository with failing or slow CI. I will rank candidates by cost and start with the worst."
+starters:
+  - label: "Triage CI"
+    prompt: "Look at this repository's CI and rank the costliest flakes and slow jobs."
+  - label: "Fix a flaky test"
+    prompt: "This test is flaky: <test and path>. Reproduce it, find the root cause, and prepare a fix."
+  - label: "Speed up a job"
+    prompt: "This CI job is slow: <job>. Measure it and propose the smallest high-impact fix."
+playbooks: []
+routines: []
