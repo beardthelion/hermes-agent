@@ -65,6 +65,30 @@ def test_a_client_password_is_masked(text):
         assert "-p" in out
 
 
+@pytest.mark.parametrize("text", [
+    f"mysql -p{S} db",
+    f"/usr/bin/mysqldump --all-databases -p{S} > dump.sql",
+    f"17 4 * * * root mysqldump -p{S} app",
+    f"cd /srv && TZ=UTC sudo mysql -p{S} db < dump.sql",
+    f'{{"command": "mysql -p{S} db"}}',
+    f'subprocess.run(["mysql", "-p{S}", "db"])',
+    f"mysql -u root -p{S}e \"app\" < dump.sql",  # a password that ends in e or w is not ``-e``
+    f"mysql -uroot -p{S}w \"$DB\" -e 'show tables'",
+])
+def test_a_client_run_as_the_command_needs_no_login_option(text):
+    for out in _surfaces(text):
+        assert S not in out, out
+
+
+@pytest.mark.parametrize("text", [
+    "docker run --rm mysql -pweb:80", "systemctl status mysql -pweb", "apt install mysql -pq", "rsync mysql -pr host:",
+    "which mysql -pa", "mysql && patch -p1 < fix.diff", '["docker", "run", "mysql", "-pweb:80"]', 'docker run --name="mysql" -pweb:80 x',
+])
+def test_a_client_name_that_is_only_an_argument_hides_nothing(text):
+    for out in _surfaces(text):
+        assert out == text
+
+
 @pytest.mark.parametrize("command", ["ssh host", "/usr/bin/scp a host:", "sudo -u me ssh host", "\\\n  rsync a host:"])
 def test_a_short_word_in_front_of_a_command_is_a_password(command):
     assert "hunter" not in redact_sensitive_text(f"sshpass -p hunter {command}", force=True)

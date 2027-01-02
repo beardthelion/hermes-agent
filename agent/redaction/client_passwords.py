@@ -1,9 +1,9 @@
 """Passwords after the short ``-p`` of the MySQL / MariaDB clients and of ``sshpass``.
 
 ``-p`` is a port, a path or a mode nearly everywhere else, and ``mysql`` is also a user, a unit and a container. So the
-flag counts only where the call is certain: after a login option (``mysql -u root -p…``), and for ``sshpass`` when the
-command it runs follows. The MySQL clients take a password only when it is glued to the flag (``-p mydb`` asks for one
-and opens ``mydb``). A call without a login option (``mysqldump -p… app``) is not masked: it reads like other uses.
+flag counts only where the call is certain: after a login option (``mysql -u root -p…``) or where the client is the
+command itself (``mysqldump -p… app`` at the start of a line), and for ``sshpass`` when the command it runs follows.
+The MySQL clients take a password only when it is glued to the flag (``-p mydb`` asks for one and opens ``mydb``).
 """
 
 import re
@@ -32,7 +32,7 @@ def _quoted(name: str, *, lines: bool = False, blank: bool = False) -> str:
 
 _ARG = rf"(?:{_CMD_SUB}|{_CHAR})++"
 _FLAG = r"-(?!p)(?:(?!\$\()[^\s\"',;|&<>()`\\])*+"
-_OPTION = (rf"(?:(?:-\w*[ew]|--(?:execute|where|init-command))=?(?:[ \t]++{_quoted('sql', lines=True, blank=True)}|{_quoted('sql_glued', lines=True)})"
+_OPTION = (rf"(?:(?:-(?!p)\w*[ew]|--(?:execute|where|init-command))=?(?:[ \t]++{_quoted('sql', lines=True, blank=True)}|{_quoted('sql_glued', lines=True)})"
            rf"|{_FLAG}(?:{_CMD_SUB}|{_quoted('glued')})?+"  # ``-uroot``, ``--user="a b"``, ``--host=$(hostname)``
            rf"(?:[ \t]++(?:{_quoted('value', blank=True)}|{_CMD_SUB})|{_GAP}(?!-|\d*[<>]){_ARG})?+"  # ``-u root``, ``-h $(cat host)``
            rf"|(?:\d*|&)[<>]{{1,2}}&?[ \t]*+{_CHAR}++){_GAP}")  # ``2>/dev/null`` between options
@@ -53,6 +53,15 @@ _SSHPASS_RE = re.compile(
     # The next item of an argument list, when it is a string: ``["sshpass", "-p", password]`` holds no password.
     rf"(?(item)\\*[\"']\s*,(?:\s|\\++[nr])*+(?=\\*[\"'])|(?:[ \t]|\\\r?\n)*+)(?=\S)"
 )
+# What stands before a client that is the command itself: the start of a line, a string or a pipeline step, then a
+# ``grep`` or cron prefix, variables, ``sudo`` and a path. ``docker run mysql -p…`` and ``cp /usr/bin/mysql -p…`` fail it.
+_COMMAND_RE = re.compile(
+    r"(?:^|[\n;|&({`\"']|\\[nrt])[ \t]*+(?:[$#>][ \t]++)?(?:[\w./-]++:\d++:[ \t]*+)?"
+    r"(?:(?:(?:[\d*/,-]++[ \t]++){5}|@\w++[ \t]++)(?:(?!mysql|mariadb)\w++[ \t]++)?|Exec\w++=)?"
+    r"(?:(?:sudo|exec|time|nohup|env)[ \t]++|[A-Za-z_]\w*+=[^\s\"']*+[ \t]++)*+(?:[\w.:-]*+[/\\])*+\Z")
+# A client name alone in its quotes is the command only as the first item of a list, not in ``--name "mysql" -p…``
+_ALONE_RE = re.compile(r"[\w.-]++\\*[\"']")
+_FIRST_ITEM_RE = re.compile(r"[\[(]\s*+\\*[\"'](?:[\w.:-]*+[/\\])*+\Z")
 # With a value: ``ls mysql -h -print`` is no login
 _LOGIN_RE = re.compile(rf"(?:^|[\s\"',]){_LOGIN}(?:=?\\*[\"']?[^\s\"',\\=]|{_GAP}[^\s-])")
 # ``docker run mysql -p3306:3306``, ``nmap -p3306,33060``, ``kubectl logs mysql -p=true``
@@ -177,9 +186,12 @@ def _redact(pattern: re.Pattern[str], text: str, mask: Callable[[str], str]) -> 
     out, done, pos, quotes = [], 0, 0, _Quotes(text)
     while m := pattern.search(text, pos):
         pos = m.end()
-        if pattern is _MYSQL_RE and (not _LOGIN_RE.search(m["options"])
-                                     or (not m["word"] and _UNIT_RE.search(text, max(m.start() - 200, 0), m.start()))):
-            continue
+        if pattern is _MYSQL_RE:
+            before = text[max(m.start() - 200, 0):m.start()]
+            command = _FIRST_ITEM_RE if _ALONE_RE.match(text, m.start()) else _COMMAND_RE
+            if not (_LOGIN_RE.search(m["options"]) or command.search(before)) or (
+                    not m["word"] and _UNIT_RE.search(before)):
+                continue
         if not (value := quotes.value(m.start("flag"), pos)):
             continue
         start, end, quoted = value
