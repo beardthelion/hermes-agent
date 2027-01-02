@@ -426,6 +426,37 @@ describe('PluginsCollection', () => {
     }
   })
 
+  it('keeps a plugin in its place when it is switched off', async () => {
+    const row = (key: string) => ({
+      description: '',
+      key,
+      name: key,
+      source: 'user',
+      status: 'enabled' as const,
+      version: '1'
+    })
+
+    const names = () =>
+      screen.getAllByRole('switch').map(element => element.getAttribute('aria-label')?.replace(/: (On|Off)$/, ''))
+
+    $agentPlugins.set([row('blender'), row('google'), row('meshy')])
+    $pluginRecords.set({ kanban: { id: 'kanban', kind: 'bundled', name: 'Kanban', status: 'loaded' } })
+    request.mockImplementation(async (_method, params) =>
+      params?.action === 'toggle'
+        ? { ok: true, plugin: { ...row('google'), status: 'disabled' } }
+        : { plugins: $agentPlugins.get() }
+    )
+
+    renderPlugins()
+    const before = names()
+
+    expect(before).toEqual(['blender', 'google', 'meshy', 'Kanban'])
+    fireEvent.click(screen.getByRole('switch', { name: 'google: On' }))
+
+    expect(await screen.findByRole('switch', { name: 'google: Off' })).toBeTruthy()
+    expect(names()).toEqual(before)
+  })
+
   it('lists bundled and user-installed desktop plugins under Runs in the app', async () => {
     $agentPlugins.set([
       { description: '', key: 'langfuse', name: 'Langfuse', source: 'user', status: 'enabled', version: '1' }
@@ -438,15 +469,18 @@ describe('PluginsCollection', () => {
         name: 'Accent Picker',
         status: 'loaded'
       },
-      'hermes-bots': { id: 'hermes-bots', kind: 'bundled', name: 'Bot Mode', status: 'disabled' },
-      kanban: { id: 'kanban', kind: 'bundled', name: 'Kanban', status: 'loaded' }
+      'hermes-bots': { id: 'hermes-bots', kind: 'bundled', name: 'Agents', status: 'loaded' },
+      kanban: { id: 'kanban', kind: 'bundled', name: 'Kanban', status: 'loaded' },
+      radio: { id: 'radio', kind: 'bundled', name: 'Radio', status: 'disabled' }
     })
 
     renderPlugins()
 
     expect(screen.getByText('Runs in the app')).toBeTruthy()
     expect(screen.getByRole('switch', { name: 'Kanban: On' })).toBeTruthy()
-    expect(screen.getByRole('switch', { name: 'Bot Mode: Off' })).toBeTruthy()
+    expect(screen.getByRole('switch', { name: 'Radio: Off' })).toBeTruthy()
+    // The redesign's agents and group chats are this plugin: it is part of the app, not an add-on.
+    expect(screen.queryByRole('switch', { name: /^Agents:/ })).toBeNull()
     expect(screen.getByRole('switch', { name: 'Accent Picker: On' })).toBeTruthy()
     // Removal is behind the row's ⋯ menu, never a naked button beside the switch.
     expect(screen.queryByRole('button', { name: 'Uninstall: Accent Picker' })).toBeNull()

@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { $pluginRecords } from '@/contrib/plugins-store'
+import { $listedPluginRecords } from '@/contrib/plugins-store'
 import { getMessagingPlatforms, type ProfileScope, profileScopeKey } from '@/hermes'
 import { getServers, serverEnabled } from '@/lib/mcp-servers'
 import { platformInUse } from '@/lib/platform-status'
@@ -159,7 +159,7 @@ export function usePluginsCount(scope: ProfileScope, reachable = true): Capabili
   const owner = useSettingsOwner()
   const gatewayState = useStore($gatewayState)
   const rows = useStore($agentPlugins)
-  const desktopRecords = useStore($pluginRecords)
+  const desktopRecords = useStore($listedPluginRecords)
   const ownerKey = useStore($agentPluginsOwnerKey)
   const loadedProfile = useStore($agentPluginsProfile)
   const status = useStore($agentPluginsStatus)

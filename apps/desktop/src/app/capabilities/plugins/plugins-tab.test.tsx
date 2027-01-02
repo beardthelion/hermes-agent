@@ -813,6 +813,13 @@ describe('PluginsTab catalog UX', () => {
     expect(await screen.findByRole('heading', { name: 'other-plugin' })).toBeTruthy()
     expect(screen.queryByText(weatherEntry.name)).toBeNull()
 
+    // Looked up by name it is listed, on or off: an installed plugin must not read as uninstalled.
+    const search = screen.getByRole('textbox', { name: 'Search plugins' })
+    fireEvent.change(search, { target: { value: weatherEntry.name } })
+    expect(await screen.findByRole('heading', { name: weatherEntry.name })).toBeTruthy()
+    fireEvent.change(search, { target: { value: '' } })
+    await waitFor(() => expect(screen.queryByText(weatherEntry.name)).toBeNull())
+
     act(() => $agentPlugins.set([]))
     expect((await screen.findAllByRole('button', { name: weatherEntry.name })).length).toBeGreaterThan(0)
     expect(screen.queryByRole('button', { name: updates })).toBeNull()

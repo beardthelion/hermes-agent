@@ -15,6 +15,7 @@ import { writeKey } from '@/lib/storage'
 import { type InterfaceMode, modeLayout } from '@/store/interface-mode'
 import { notify } from '@/store/notifications'
 import { clearAllPaneSizeOverrides } from '@/store/panes'
+import { $builtInPlugins } from '@/store/shell-policy'
 import { $portalShell } from '@/store/shell-variant'
 import { isBrowserWindow, isSecondaryWindow } from '@/store/windows'
 
@@ -805,12 +806,12 @@ export function closeTreePane(paneId: string) {
   const source = contributionById(panes, paneId)?.source
 
   if (source?.startsWith('plugin:')) {
-    // A plugin may own several independent panes. Closing one of them must not
-    // unload every contribution from that plugin (for example, closing Bot
-    // Mode's Cronjobs pane must leave its Bots roster and composer middleware
-    // alive). Dismiss just that pane; Layout reset remains the explicit way to
-    // restore dismissed contributed panes.
-    if (panes.filter(c => c.source === source).length > 1) {
+    const pluginId = source.slice('plugin:'.length)
+
+    // Closing one of a plugin's several panes must not unload the rest of it (Bot Mode's Cronjobs
+    // pane must leave its roster alive), and a plugin the shell is built on has no switch to turn
+    // off. Dismiss just that pane; Layout reset restores dismissed panes.
+    if (panes.filter(c => c.source === source).length > 1 || $builtInPlugins.get().has(pluginId)) {
       dismissTreePane(paneId)
 
       return
@@ -819,7 +820,6 @@ export function closeTreePane(paneId: string) {
     // A single-pane plugin keeps the existing symmetric behavior: Close uses
     // the same switch as Capabilities → Plugins. Its contribution unregisters but
     // the pane id stays in the tree, so re-enabling restores its exact place.
-    const pluginId = source.slice('plugin:'.length)
     void setPluginEnabled(pluginId, false)
     notify({
       kind: 'info',

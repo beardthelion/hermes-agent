@@ -95,8 +95,7 @@ cd "$GITNEXUS_DIR/gitnexus-web" && npx vite build
 
 ```bash
 cd /path/to/target-repo
-npx gitnexus analyze --skip-agents-md
-rm -rf .claude/    # remove Claude Code-specific artifacts
+npx gitnexus analyze --index-only    # index only, no AGENTS.md, CLAUDE.md or .claude/skills files
 ```
 
 添加 `--embeddings` 可启用语义搜索（速度较慢——需要数分钟而非数秒）。
@@ -195,7 +194,6 @@ pkill -f cloudflared
 # Remove index from the target repo
 cd /path/to/target-repo
 npx gitnexus clean
-rm -rf .claude/
 ```
 
 ## 注意事项
@@ -204,7 +202,7 @@ rm -rf .claude/
 
 - **隧道必须使用生产构建。** Vite 开发服务器默认阻止非 localhost 主机（`allowedHosts`）。使用生产构建 + Node 代理可完全规避此问题。
 
-- **Web UI 不会创建 `.claude/` 或 `CLAUDE.md`。** 这些文件由 `npx gitnexus analyze` 创建。使用 `--skip-agents-md` 可抑制 markdown 文件的生成，再用 `rm -rf .claude/` 清除其余内容。这些是 Claude Code 集成产物，Hermes Agent 用户无需使用。
+- **切勿删除目标仓库的 `.claude/` 文件夹。** 其中可能存有用户自己的 Claude Code 设置、命令和 skills。`npx gitnexus analyze --index-only` 不会写入任何 Claude Code 文件，因此无需清理。之前未使用该参数的运行可能留下 `.claude/skills/gitnexus-*`；请先将这些文件夹展示给用户，征得同意后再删除。
 
 - **浏览器内存限制。** Web UI 将整个图谱加载至浏览器内存。文件数超过 5k 的仓库可能出现卡顿，超过 30k 文件的仓库很可能导致标签页崩溃。
 

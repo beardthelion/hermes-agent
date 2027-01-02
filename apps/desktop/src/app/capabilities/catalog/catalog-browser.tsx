@@ -46,9 +46,9 @@ import { agentCatalogSections, agentCatalogTags, AVAILABLE_PREVIEW } from './age
 import { CatalogAddButton } from './catalog-add-button'
 import { CatalogAlert } from './catalog-alert'
 import { CatalogCard, type CatalogCardVariant } from './catalog-card'
-import { type CatalogEntry, type CatalogKind, useCatalog } from './catalog-data'
+import { type CatalogEntry, type CatalogKind, type CatalogViewKind, useCatalog } from './catalog-data'
 import { CatalogDetail } from './catalog-detail'
-import { CatalogDetailDialog } from './catalog-detail-dialog'
+import { CatalogDetailSheet } from './catalog-detail-sheet'
 import { CatalogDiscovery, ProviderMoreButton, type SourceMore } from './catalog-discovery'
 import { type CatalogDrilldown, CatalogDrilldownHead, useCatalogDrilldown } from './catalog-drilldown'
 import { CatalogFilterBar, CatalogToolbar } from './catalog-filter-bar'
@@ -262,18 +262,18 @@ const catalogResults = memoArgs(
   }
 )
 
-/** The listed rows, and how many of the browsable ones are installed. The Updates filter lists the
- *  rows discovery hides too. */
+/** The listed rows, and how many of the browsable ones are installed. The Updates filter and a search
+ *  list the rows discovery hides too: a plugin looked up by name must not read as uninstalled. */
 const catalogListing = memoArgs(
   (
     available: CatalogEntry[],
     hideFromBrowse: CatalogBrowserProps['hideFromBrowse'],
-    updatesOnly: boolean,
+    listHidden: boolean,
     isInstalled: CatalogBrowserProps['isInstalled']
   ) => {
     const browse = hideFromBrowse ? available.filter(entry => !hideFromBrowse(entry)) : available
 
-    const visible = updatesOnly ? available : browse
+    const visible = listHidden ? available : browse
 
     return {
       installedCount: browse.filter(isInstalled).length,
@@ -366,7 +366,7 @@ function CatalogSortSelect({
 
 /** The toolbar's Sort (HADESK-624): a 32px icon button whose menu lists the orders this feed can
  *  offer, with a dot marking a sort the user picked over the kind's default. */
-function CatalogSortMenu({
+export function CatalogSortMenu({
   active,
   checked,
   entries,
@@ -378,7 +378,7 @@ function CatalogSortMenu({
   active: boolean
   checked: CatalogSort
   entries: CatalogEntry[]
-  kind: CatalogKind
+  kind: CatalogViewKind
   onChange: (value: CatalogSortChoice) => void
   query: string
 }) {
@@ -1118,7 +1118,7 @@ function AgentCatalog({
       )}
       <InstalledListLibraryLink label={banner.browse} shown={Boolean(installedOnly)} to={browse} />
       {selected && (
-        <CatalogDetailDialog
+        <CatalogDetailSheet
           onEscapeKeyDown={event => {
             if (onDetailEscape?.()) {
               event.preventDefault()
@@ -1131,7 +1131,7 @@ function AgentCatalog({
           selectedId={selected.id}
         >
           {details}
-        </CatalogDetailDialog>
+        </CatalogDetailSheet>
       )}
     </div>
   )
@@ -1292,7 +1292,7 @@ function CatalogDetailOverlay({
   }
 
   return (
-    <CatalogDetailDialog
+    <CatalogDetailSheet
       onEscapeKeyDown={event => {
         if (onEscape?.()) {
           event.preventDefault()
@@ -1305,7 +1305,7 @@ function CatalogDetailOverlay({
       selectedId={selected.id}
     >
       {details}
-    </CatalogDetailDialog>
+    </CatalogDetailSheet>
   )
 }
 interface CatalogClassicListProps {
@@ -1515,7 +1515,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   useEffect(() => () => onDrilldownChange?.(false), [onDrilldownChange])
 
   const { entries, available, updateCount } = catalogRows(data ?? NO_ROWS, installed, matchInstalled, isSuperseded, sources)
-  const { installedCount, visible, visibleById } = catalogListing(available, hideFromBrowse, facets.updatesOnly, isInstalled)
+  const { installedCount, visible, visibleById } = catalogListing(available, hideFromBrowse, facets.updatesOnly || Boolean(deferredQuery), isInstalled)
   const filtered = catalogResults(visible, facets, deferredQuery, isInstalled, kind, sort, sources)
   const categories = memoCatalogCategories(visible)
   const sourceFacets = memoCatalogSources(visible, kind, sources)
@@ -1657,7 +1657,6 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   const details = selected ? (
     <CatalogDetail
       action={entryAction(selected, true, 'detail')}
-      dialog={inDialog}
       entry={selected}
       kind={kind}
       management={renderInstalledDetail?.(selected, inDialog)}
@@ -1666,6 +1665,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
       onSearch={searchFor}
       onTag={leave.toggleTag}
       related={related}
+      sheet={inDialog}
     />
   ) : null
 

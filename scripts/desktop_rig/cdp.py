@@ -69,7 +69,7 @@ class Leg:
             value = self.eval(expr)
             if value:
                 return value
-            time.sleep(0.3)
+            self.hold(0.3)
         raise TimeoutError(f"[{self.name}] timed out after {timeout:.0f}s waiting for {what or expr}")
 
     def assert_redesign_shell(self, timeout: float = 60) -> None:
@@ -121,16 +121,16 @@ class Leg:
         self.wait_for(f"{candidates}.length > 0", timeout, f"clickable {text or selector!r}")
         deadline = time.monotonic() + timeout
         while (point := self._center(candidates) or self._hovered_center(candidates)) is None and time.monotonic() < deadline:
-            time.sleep(0.25)
+            self.hold(0.25)
         if point is None:
             raise RuntimeError(f"[{self.name}] no {text or selector!r} a press can reach (left the DOM or covered)")
         self._press(point)
-        time.sleep(0.4)
+        self.hold(0.4)
 
     def goto(self, route: str) -> None:
         """Navigate the renderer's hash router, e.g. ``goto('/settings')``."""
         self.eval(f"location.hash = {json.dumps('#' + route)}")
-        time.sleep(0.8)
+        self.hold(0.8)
 
     def switch_machine(self, label: str | None, timeout: float = 30) -> None:
         """Put this window on the saved connection named *label*, or on This device (the local
@@ -144,7 +144,7 @@ class Leg:
             const id = c.$activeConnectionId.get();
             const x = c.$connectionsRegistry.get().connections.find(x => x.id === id); return !!x && {match} }})()""",
                       timeout, f"window on {label!r}")
-        time.sleep(1.5)
+        self.hold(1.5)
 
     def dismiss_first_run(self, rounds: int = 4) -> None:
         """Click through first-run cards a fresh home shows (onboarding, welcome, usage stats)
@@ -157,7 +157,7 @@ class Leg:
             if not labels:
                 return
             self.click(labels[0])  # the rendered text, so click()'s exact match finds it
-            time.sleep(1.0)
+            self.hold(1.0)
         raise RuntimeError(f"[{self.name}] first-run cards still open after {rounds} clicks: {labels}")
 
     # ── video: the renderer's own screencast frames, kept at their real timestamps ──────────
@@ -217,7 +217,7 @@ class Leg:
     def shot(self, name: str) -> str:
         """Full-window PNG ``<run>/shots/<leg>-<name>.png``; refuses outside the redesign shell."""
         self.assert_redesign_shell(timeout=10)
-        time.sleep(0.5)
+        self.hold(0.5)
         data = self.cdp("Page.captureScreenshot", format="png")["data"]
         path = self.out_dir / f"{self.name}-{name}.png"
         path.write_bytes(base64.b64decode(data))

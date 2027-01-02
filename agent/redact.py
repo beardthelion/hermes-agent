@@ -26,6 +26,7 @@ from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder
 from agent.redact_discord import _redact_discord_tokens
 from agent.redaction.array_params import mask_array_params
 from agent.redaction.as_read import as_read
+from agent.redaction.client_passwords import redact_client_passwords
 from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
 from agent.redaction.file_reads import file_read_operands, prints_a_file
 from agent.redaction.gates import (
@@ -34,9 +35,12 @@ from agent.redaction.gates import (
     PHONE_GATE_RE, SECRET_HEADER_LITERALS, TELEGRAM_GATE_RE, URL_BARE_TOKEN_GATE_RE, WEBHOOK_LITERALS,
     ZHIPU_GATE_RE, FoldedText, compile_literal_gates,
 )
+from agent.redaction.login_files import is_home_secret_file, mask_unfinished_fields
+from agent.redaction.nvidia_keys import NVIDIA_KEY_PATTERN
 from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher
 from agent.redaction.process_env import looks_up_environ_through_a_pipe, prints_process_environment
 from agent.redaction.shell_assignment import env_sub
+from agent.redaction.word_edges import _is_word_end, _is_word_start
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
     may_have_assignment_key, redact_credential_store_lines,
@@ -210,6 +214,7 @@ _PREFIX_PATTERNS = [
     r"mem0_[A-Za-z0-9]{10,}",           # Mem0 Platform API key
     r"brv_[A-Za-z0-9]{10,}",            # ByteRover API key
     r"xai-[A-Za-z0-9]{30,}",            # xAI (Grok) API key
+    NVIDIA_KEY_PATTERN,                 # NVIDIA NIM API key (64)
     r"ntn_[A-Za-z0-9]{10,}",            # Notion internal integration token
     r"fw-[A-Za-z0-9]{30,}",             # Fireworks AI API key
     r"fw_[A-Za-z0-9]{30,}",             # Fireworks AI API key
@@ -410,26 +415,6 @@ _PATH_OR_VAR_VALUE_RE = re.compile(rf"^(?:{_SHELL_VAR_REF}|\$\(|~|/)(?:[\w./:-]+
 _OPAQUE_PATH_SEGMENT_RE = re.compile(r"(?=[^.]*[a-z])(?=[^.]*[A-Z])(?=[^.]*[0-9])[^.]{16,}")
 
 
-def _is_word_start(s: str, i: int) -> bool:
-    """True if position ``i`` in ``s`` begins a word (edge, non-letter before, camelCase/acronym boundary)."""
-    if i == 0:
-        return True
-    prev, cur = s[i - 1], s[i]
-    if not prev.isalpha() or (cur.isupper() and prev.islower()):  # clientSecret
-        return True
-    return cur.isupper() and prev.isupper() and i + 1 < len(s) and s[i + 1].islower()  # APIToken
-
-
-def _is_word_end(s: str, j: int, *, allow_plural: bool = True) -> bool:
-    """True if position ``j`` (exclusive end) in ``s`` ends a word; one trailing ``s`` is absorbed."""
-    if j >= len(s):
-        return True
-    cur = s[j]
-    if not cur.isalpha() or (cur.isupper() and s[j - 1].islower()):  # secretKey
-        return True
-    return allow_plural and cur in "sS" and _is_word_end(s, j + 1, allow_plural=False)
-
-
 def _has_word_bounded_keyword(key: str, keyword_re: re.Pattern[str]) -> bool:
     """True if ``keyword_re`` matches ``key`` at a word boundary (see _KEY_KEYWORD_RE)."""
     return any(_is_word_start(key, m.start()) and _is_word_end(key, m.end()) for m in keyword_re.finditer(key))
@@ -576,6 +561,7 @@ _PYTHON_REPR_SECRET_KEYS = frozenset({
     "raw_secret",
     "secret_input",
     "key_material",
+    "agent_key",
 })
 _PYTHON_REPR_ENV_SUFFIXES = (
     "_API_KEY",
@@ -1558,6 +1544,7 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
     # gated on code_file: the shape (``--password=`` / ``;AccountKey=``) is unambiguous, and
     # the surfaces that leaked them (approval cards, chat status) run this pass anyway.
     text = _redact_cli_secrets(text, folded, _mask_token_nonreusable if file_read else None)
+    text = redact_client_passwords(text, _mask_token_nonreusable if file_read else _mask_token)
     # Labelled field dumps (``field password: TYPE = "v"``) are script output, so not code_file-gated (#157615).
     if folded.contains(text, ("field",)):
         text = redact_labelled_fields(text, _mask_token_nonreusable if file_read else _mask_token,
@@ -1633,7 +1620,8 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
     if not keep_phone_numbers and PHONE_GATE_RE.search(text):  # opt-out: agent.redact_phone_policy
         text = _SIGNAL_PHONE_RE.sub(_redact_phone, text)
 
-    return text
+    # Last, so it can only hide more than the passes above did.
+    return mask_unfinished_fields(text, _mask_token_nonreusable, _is_numeric_secret_key) if secret_file else text
 
 
 def _derived_shapes(text: str) -> str:
@@ -1667,7 +1655,7 @@ _HOME_PREFIXES = ("$HOME/", "${HOME}/")
 def _is_secret_file_arg(arg: str) -> bool:
     """``.env``-style, shell rc or credential-store basename (``.netrc``, ``.pgpass``, ...)
     anywhere; ``credentials`` / ``config`` only under ``.aws`` (the bare names are too generic), and
-    ``config.yaml`` only under a ``.hermes`` directory, ``$HERMES_HOME``, or the resolved
+    ``config.yaml`` and the login files only under a ``.hermes`` directory, ``$HERMES_HOME``, or the resolved
     Hermes home (never arbitrary YAML). The resolved-home arm is what covers native Windows,
     where the home directory is ``%LOCALAPPDATA%\\hermes`` and carries no ``.hermes`` segment."""
     path = arg.strip("\"'").replace("\\", "/")
@@ -1690,9 +1678,7 @@ def _is_secret_file_arg(arg: str) -> bool:
         return True
     if parts[-1] in HOME_CREDENTIAL_FILES or parts[-2:] in ([".aws", "credentials"], [".aws", "config"]):
         return True
-    # ``config.yaml`` plus the ``config.yaml.good.<stamp>`` / ``.corrupt.<stamp>`` copies Hermes
-    # writes under ``backups/config/`` — same contents, same secrets.
-    if parts[-1] != "config.yaml" and not parts[-1].startswith(("config.yaml.good.", "config.yaml.corrupt.")):
+    if not is_home_secret_file(parts):
         return False
     return hermes_home or ".hermes" in parts[:-1] or _is_under_hermes_home(path)
 
@@ -1770,7 +1756,7 @@ def _redact_bearer_residue(text: str) -> str:
 def redact_terminal_output(output: str, command: str | None = None, *, force: bool = False) -> str:
     """Single redaction policy for ALL terminal-output surfaces: the ENV/YAML-assignment
     pass runs only when ``command`` is an env dump or reads a secret-bearing file (``.env``,
-    shell rc, a credential store like ``.netrc``, Hermes ``config.yaml``); otherwise
+    shell rc, a credential store like ``.netrc``, Hermes' ``config.yaml`` and login files); otherwise
     code_file=True avoids false positives on source/config dumps, except whole-line secret-named
     ``NAME=value`` lines, which mask unless ``command`` prints a file (#163227)."""
     if not output:

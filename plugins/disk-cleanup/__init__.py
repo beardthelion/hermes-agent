@@ -154,7 +154,8 @@ Subcommands:
 Categories: temp | test | research | download | chrome-profile | cron-output | other
 
 All operations are scoped to HERMES_HOME and /tmp/hermes-*.  # no-tmp: ok — legacy scratch scope this plugin cleans up
-Test files are auto-tracked on write_file / terminal and auto-cleaned at session end.
+Test files (test_*, tmp_*) created directly in HERMES_HOME are auto-tracked and cleaned at session end.
+Files in your own folders (scripts/, projects/, ...) are left alone unless you track them.
 """
 
 
@@ -198,7 +199,7 @@ def _cmd_track(argv: list[str]) -> str:
     path_arg, category = argv[1], argv[2]
     if category not in dg.ALLOWED_CATEGORIES:
         return f"Unknown category '{category}'. Allowed: {sorted(dg.ALLOWED_CATEGORIES)}"
-    if dg.track(path_arg, category, silent=True):
+    if dg.track(path_arg, category, silent=True, explicit=True):
         return f"Tracked {path_arg} as '{category}'."
     return f"Not tracked (already present, missing, or outside HERMES_HOME): {path_arg}"
 

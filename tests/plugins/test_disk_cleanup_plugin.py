@@ -253,6 +253,56 @@ class TestProfileUserTreesNeverCleaned:
         assert not sweepable.exists(), "unprotected empty dirs are still swept"
 
 
+class TestUserFoldersNeverCleaned:
+    """No list of user folder names: whatever folder a user adds under HERMES_HOME, its files are theirs."""
+
+    def test_test_files_in_any_subfolder_survive_session_end_and_are_not_previewed(self, _isolate_env):
+        pi = _load_plugin_init()
+        created = [_isolate_env / rel for rel in (
+            "scripts/test_gate.py", "scripts/tests/test_watchdog.py",
+            "workbenches/proj/synthesis/test_pipeline.py", "any-folder/tmp_guard.sh")]
+        stale = _isolate_env / "scripts" / "test_old.py"  # tracked by an older version
+        chosen = _isolate_env / "scripts" / "test_chosen.py"  # the user tracked it: cleaned up
+        scratch = _isolate_env / "test_scratch.py"  # directly in the home root: cleaned up
+        for p in (*created, stale, chosen):
+            p.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_text("x")
+        chosen.write_text("x")
+        pi.dg.save_tracked([{"path": str(stale), "category": "test",
+                             "timestamp": datetime.now(UTC).isoformat(), "size": 1}])
+        assert pi._handle_slash(f"track {chosen} test").startswith("Tracked")
+        for p in (*created, scratch):
+            _run_tool(pi, "write_file", {"path": str(p), "content": "x"},
+                      create=lambda p=p: p.write_text("x"), session_id="s_user")
+
+        auto, _prompt = pi.dg.dry_run()
+        assert {Path(i["path"]).name for i in auto} == {"test_chosen.py", "test_scratch.py"}
+        pi._on_session_end(session_id="s_user", completed=True, interrupted=False)
+
+        assert [p.name for p in (*created, stale) if not p.exists()] == []
+        assert not chosen.exists() and not scratch.exists()
+        assert pi.dg.load_tracked() == []
+
+    def test_user_directories_survive_session_end(self, _isolate_env):
+        """Empty folders, and a whole project folder whose own name happens to match ``test_*``."""
+        pi = _load_plugin_init()
+        empty = [_isolate_env / rel for rel in ("scripts/tests", "workbenches/proj/out", "any-folder")]
+        for d in empty:
+            d.mkdir(parents=True)
+        project = _isolate_env / "test_project"
+        _run_tool(pi, "terminal", {"command": f"mkdir {project}"}, create=project.mkdir, session_id="s_dirs")
+        (project / "main.py").write_text("x")
+        scratch = _isolate_env / "tmp_scratch.py"
+        _run_tool(pi, "write_file", {"path": str(scratch), "content": "x"},
+                  create=lambda: scratch.write_text("x"), session_id="s_dirs")
+
+        pi._on_session_end(session_id="s_dirs", completed=True, interrupted=False)
+
+        assert not scratch.exists(), "the cleanup ran"
+        assert [d for d in empty if not d.is_dir()] == []
+        assert (project / "main.py").exists()
+
+
 class TestProtectedDirsNeverRmtreed:
     """A tracked DIRECTORY under a protected top level (``cache/`` holds terminal snapshots)
     must never be rmtree'd by the tracked-item path, only by-file aging; ``kanban/`` is never

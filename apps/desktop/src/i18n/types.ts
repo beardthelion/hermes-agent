@@ -3113,6 +3113,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     results: string
     pinned: string
     resizePinned: string
+    resizeGroupChats: string
     hidePinnedDetails: string
     showPinnedDetails: string
     sessions: string
@@ -4781,6 +4782,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       /** Children not started yet or not being watched. */
       delegateWaiting: (count: number) => string
       delegateCancelled: (count: number) => string
+      delegateQuiet: (duration: string) => string
+      delegateHelpersWorking: string
+      delegateOpenChat: string
       statusError: string
       statusRecovered: string
       statusDone: string

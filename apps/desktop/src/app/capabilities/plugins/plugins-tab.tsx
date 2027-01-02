@@ -15,7 +15,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
-import { $pluginRecords, enablePackageDesktopHalf, type PluginRecord, setPluginEnabled } from '@/contrib/plugins-store'
+import { $listedPluginRecords, enablePackageDesktopHalf, type PluginRecord, setPluginEnabled } from '@/contrib/plugins-store'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { pluginSettingsRouteHref, SETTINGS_PLUGINS_AREA } from '@/contrib/settings-pages'
 import type { ProfileScope } from '@/hermes'
@@ -890,7 +890,7 @@ export const PluginsTab = memo(function PluginsTab({
   const toggleDesktopPlugin = useDesktopPluginToggle()
   const [desktopBusyId, setDesktopBusyId] = useState<string | null>(null)
 
-  const desktopRecords = useStore($pluginRecords)
+  const desktopRecords = useStore($listedPluginRecords)
   const loadedRows = useStore($agentPlugins)
   const loadedOwnerKey = useStore($agentPluginsOwnerKey)
   const loadedProfile = useStore($agentPluginsProfile)

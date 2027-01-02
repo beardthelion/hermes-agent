@@ -1453,6 +1453,8 @@ def _prune_orphaned_branches(repo_root: str, protect: Optional[set] = None,
     active_branches: set = set()
     try:
         wt_result = _git(["worktree", "list", "--porcelain"], repo_root)
+        if wt_result.returncode != 0:
+            return
         for line in wt_result.stdout.split("\n"):
             if line.startswith("branch refs/heads/"):
                 active_branches.add(line.split("branch refs/heads/", 1)[-1].strip())
