@@ -243,14 +243,20 @@ def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
     )
 
     reset_last_committed_scope_version()
+    # Counted on the agent, not the store: a background review shares its parent's store but not its turn, and a
+    # user approving staged changes uses the store too.
+    writes = getattr(agent, "_memory_writes_this_turn", 0)
     result = _call_tool(
         "tools.memory_tool", "memory_tool", args,
         (
             ("action", "action"), ("target", "target"), ("content", "content"),
             ("old_text", "old_text"), ("new_text", "new_text"), ("operations", "operations"),
         ),
-        store=agent._memory_store, seen=_review_seen_memory(agent, ctx),
+        store=agent._memory_store, seen=_review_seen_memory(agent, ctx), writes=writes,
     )
+    saved = json.loads(result)
+    if saved.get("success") and not saved.get("staged"):
+        agent._memory_writes_this_turn = writes + 1
     captured_version = consume_last_committed_scope_version()
     # Mirror built-in memory writes to external providers; gating lives in
     # MemoryManager.notify_memory_tool_write.

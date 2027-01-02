@@ -568,10 +568,6 @@ class MemoryStore:
     # See #42405.
     _MAX_CONSOLIDATION_FAILURES_PER_TURN = 3
 
-    # Cap on SUCCESSFUL writes in ONE turn: every success resets the failure counter above, so a
-    # loop made entirely of successful mutations was unbounded (#81120).
-    _MAX_SUCCESSFUL_WRITES_PER_TURN = 6
-
     def __init__(self, memory_char_limit: int = 2200, user_char_limit: int = 1375, *,
                  memory_enabled: bool = True, user_profile_enabled: bool = True):
         self.memory_entries: list[str] = []
@@ -580,7 +576,6 @@ class MemoryStore:
         self.memory_enabled, self.user_profile_enabled = memory_enabled, user_profile_enabled
         self._system_prompt_snapshot: dict[str, str] = {"memory": "", "user": ""}
         self._consolidation_failures = 0  # per turn; reset by reset_consolidation_failures()
-        self._successful_writes = 0  # per turn; same reset (#81120)
         self._hidden: set[str] = set()  # masks shown for real values, kept after their entry is gone: the model still has them
 
     # Per-turn counter of failed at-capacity consolidation attempts; reset at each turn boundary by
@@ -589,18 +584,8 @@ class MemoryStore:
         return self.user_profile_enabled if target == "user" else self.memory_enabled
 
     def reset_consolidation_failures(self) -> None:
-        """Reset both per-turn guard counters. Call at turn start."""
+        """Call at turn start."""
         self._consolidation_failures = 0
-        self._successful_writes = 0
-
-    def _write_budget_response(self) -> Optional[dict[str, Any]]:
-        """Terminal refusal once the per-turn successful-write cap is hit; the store stays untouched."""
-        if self._successful_writes < self._MAX_SUCCESSFUL_WRITES_PER_TURN:
-            return None
-        return {"success": False, "done": True, "error": (
-            f"Memory write budget for this turn is exhausted ({self._MAX_SUCCESSFUL_WRITES_PER_TURN} successful "
-            "writes). Stop making memory calls — leave memory as it is and continue with your reply to the user. "
-            "Further changes can wait for a later turn.")}
 
     def _consolidation_failure(self, response: dict[str, Any]) -> dict[str, Any]:
         """Count a consolidation failure: under the per-turn cap return ``response``
@@ -833,8 +818,6 @@ class MemoryStore:
 
     def add(self, target: str, content: str) -> dict[str, Any]:
         """Append a new entry. Returns error if it would exceed the char limit."""
-        if budget := self._write_budget_response():
-            return budget
         content = _disk_text(content.strip())
         if not content:
             return _error("Content cannot be empty.", "missing_content")
@@ -858,8 +841,6 @@ class MemoryStore:
         """Find the entry containing old_text (whole-entry exact match first) and
         replace the WHOLE entry with new_content — old_text only locates the entry;
         the matched span is not spliced into it."""
-        if budget := self._write_budget_response():
-            return budget
         new_content = new_content.strip()
         if not old_text.strip():
             return _error("old_text cannot be empty.", "missing_old_text")
@@ -875,8 +856,6 @@ class MemoryStore:
         the rest of the entry is preserved verbatim. This is the partial-edit shape
         ``replace`` deliberately is not (replace overwrites the WHOLE entry). A span that
         occurs more than once in the entry is rejected rather than edited everywhere."""
-        if budget := self._write_budget_response():
-            return budget
         if not (old_text or "").strip():
             return _error("old_text cannot be empty.", "missing_old_text")
         if new_text is None or not str(new_text).strip():
@@ -911,8 +890,6 @@ class MemoryStore:
 
     def remove(self, target: str, old_text: str, matched_entry: Optional[str] = None) -> dict[str, Any]:
         """Remove the entry containing old_text substring."""
-        if budget := self._write_budget_response():
-            return budget
         if not old_text.strip():
             return _error("old_text cannot be empty.", "missing_old_text")
         return self._edit(target, old_text.strip(), None, matched_entry)
@@ -1050,8 +1027,6 @@ class MemoryStore:
         can free space and add entries. All-or-nothing: any malformed / unmatched op or
         an over-limit result writes NOTHING and returns the first failure. Aborts do not
         echo ``current_entries`` — the store is unchanged and the model already has it."""
-        if budget := self._write_budget_response():
-            return budget
         return self._batch(target, operations, commit=True)
 
     def resolve_batch_entries(self, target: str, operations: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1200,7 +1175,6 @@ class MemoryStore:
         # A successful write means the consolidation loop made progress, so the per-turn failure budget
         # resets (the cap counts consecutive failures, not lifetime ones within a turn) (#42405).
         self._consolidation_failures = 0
-        self._successful_writes += 1  # an idempotent duplicate add counts too: it is the same repeat
         return {"success": True, "done": True, "target": target,
                 "usage": self._usage_pct(target, self._char_count(target)),
                 "entry_count": len(self._entries_for(target)), **({"message": message} if message else {}),
