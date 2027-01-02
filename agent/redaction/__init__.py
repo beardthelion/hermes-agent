@@ -4,6 +4,7 @@
 older flat ``agent/redact_*.py`` siblings stay until touched. New redaction topics live here:
 
 - ``array_params``: masks ``token[]=v`` query parameters in the strict URL pass.
+- ``client_passwords``: masks the password after ``-p`` of the MySQL / MariaDB clients and ``sshpass``.
 - ``cdp_path``: masks the session token a Chrome DevTools URL carries in its path.
 - ``field_dumps``: masks ``field password = "…"`` style labelled dumps and YAML config fields.
 - ``file_reads``: finds the files a shell command's readers (``cat``, ``grep``, ...) print.
@@ -18,6 +19,7 @@ older flat ``agent/redact_*.py`` siblings stay until touched. New redaction topi
 - ``url``: decides whether a URL a tool is about to open (web_extract, browser_exec) carries a key.
 - ``review_copy``: the flagged command as the smart-approval reviewer reads it.
 - ``shell_assignment``: whether a matched ``NAME=value`` in a command is the shell's own assignment.
+- ``word_edges``: where a word begins and ends inside an identifier (``clientSecret``).
 
 Import the topic module directly; this package re-exports nothing.
 """
