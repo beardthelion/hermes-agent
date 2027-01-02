@@ -14,7 +14,7 @@ import {
 import { SearchField } from '@/components/ui/search-field'
 import { Sheet, SheetCloseButton, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
-import { $pluginRecords } from '@/contrib/plugins-store'
+import { $listedPluginRecords } from '@/contrib/plugins-store'
 import { setSkillEnabled, setToolsetEnabled } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { MoreHorizontal, Trash2 } from '@/lib/icons'
@@ -48,6 +48,7 @@ import { PluginUpdateAllActions } from '../capabilities/plugins/plugin-update-al
 import { skillsQueryKey, useSkillsQuery } from '../capabilities/skills/skills-data'
 import { ToolsetDetail } from '../capabilities/toolsets/toolset-detail'
 import { toolsetsQueryKey, useToolsetsQuery } from '../capabilities/toolsets/toolsets-data'
+import { useAgentCapabilityCopy } from '../capabilities/ui/agent-capability-copy'
 import { PageCard, PageSection } from '../redesign/page-section'
 import { BrowserRealProfilePanel } from '../settings/browser-real-profile-panel'
 import { ConfigSettings } from '../settings/config-settings'
@@ -109,7 +110,7 @@ export interface CollectionItem {
 }
 
 /** Desktop plugins are app-wide: the Plugins page lists them in their own section, outside the
- *  per-agent On/Off buckets, with the switch and app-wide removal they have on Capabilities. */
+ *  agent's own rows, with the switch and app-wide removal they have on Capabilities. */
 export interface CollectionAppWideSection {
   description: string
   items: readonly CollectionItem[]
@@ -134,13 +135,28 @@ export interface SwitchCollectionProps {
   onToggleAll: (enabled: boolean) => Promise<void>
   /** Apply the update a row's `update` label offers; the row is disabled until it settles. */
   onUpdate?: (item: CollectionItem) => Promise<void>
+  /** List on and off rows together under this heading, so a switch never moves its row. Without it
+   *  they split into On and Off, where a plugin switched off left for the bottom of the page and
+   *  looked uninstalled. */
+  oneList?: { description: string; title: string }
   searchPlaceholder: string
   /** Extra toolbar controls beside the bulk switch (Plugins: update check, Update all). */
   toolbarActions?: ReactNode
 }
 
-/** The shared switch list: search when the list is long, On then Off, and a bulk action whose
- *  result carries Undo. */
+/** The rows under each heading, and the first heading: one list in place, or On then Off. */
+function arrangeRows(rows: readonly CollectionItem[], oneList: SwitchCollectionProps['oneList'], onTitle: string) {
+  return oneList
+    ? { lead: oneList, off: [], on: rows }
+    : {
+        lead: { description: undefined, title: onTitle },
+        off: rows.filter(item => !item.enabled || item.needsSetup),
+        on: rows.filter(item => item.enabled && !item.needsSetup)
+      }
+}
+
+/** The shared switch list: search when the list is long, On then Off (or `oneList`), and a bulk
+ *  action whose result carries Undo. */
 export function SwitchCollection({
   appWide,
   bulkNoun,
@@ -155,6 +171,7 @@ export function SwitchCollection({
   onToggle,
   onToggleAll,
   onUpdate,
+  oneList,
   searchPlaceholder,
   toolbarActions
 }: SwitchCollectionProps) {
@@ -173,8 +190,7 @@ export function SwitchCollection({
     `${item.name}\n${item.description ?? ''}`.toLocaleLowerCase().includes(needle)
   const visible = needle ? items.filter(matches) : items
   const appVisible = needle ? appItems.filter(matches) : appItems
-  const on = visible.filter(item => item.enabled && !item.needsSetup)
-  const off = visible.filter(item => !item.enabled || item.needsSetup)
+  const { lead, off, on } = arrangeRows(visible, oneList, copy.on)
 
   /** One in-flight write per row: the row's controls are disabled until it settles. */
   async function withPending(item: CollectionItem, run: () => Promise<void>) {
@@ -324,7 +340,7 @@ export function SwitchCollection({
   if (loading) {
     return (
       <div aria-busy="true" className="agent-collection">
-        <PageSection heading="h3" title={copy.on}>
+        <PageSection description={lead.description} heading="h3" title={lead.title}>
           <PageCard className="agent-overview-card">
             {Array.from({ length: 3 }, (_, index) => (
               <div aria-hidden className="agent-collection-row" key={index}>
@@ -393,7 +409,7 @@ export function SwitchCollection({
         )}
       </div>
       {on.length > 0 && (
-        <PageSection heading="h3" title={copy.on}>
+        <PageSection description={lead.description} heading="h3" title={lead.title}>
           <PageCard className="agent-overview-card">{on.map(item => row(item, onToggle, onRemove))}</PageCard>
         </PageSection>
       )}
@@ -633,11 +649,12 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
 
 export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
   const copy = useAgentOverviewCopy()
+  const { plugins } = useAgentCapabilityCopy()
   const { t } = useI18n()
   const navigate = useNavigate()
   const request = useSettingsGatewayRequest()
   const rows = useStore($agentPlugins)
-  const desktopRecords = useStore($pluginRecords)
+  const desktopRecords = useStore($listedPluginRecords)
   const toggleDesktop = useDesktopPluginToggle()
   const ownerKey = useStore($agentPluginsOwnerKey)
   const loadedProfile = useStore($agentPluginsProfile)
@@ -768,6 +785,7 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
       items={items}
       loading={!owned && status !== 'error'}
       onConfigure={openSettings}
+      oneList={{ description: plugins.onAgentDesc, title: plugins.onAgent }}
       onRemove={remove}
       onRetry={() => void loadAgentPlugins(request, owner.profile)}
       onToggle={(item, enabled) => setMany([item], enabled)}

@@ -262,18 +262,18 @@ const catalogResults = memoArgs(
   }
 )
 
-/** The listed rows, and how many of the browsable ones are installed. The Updates filter lists the
- *  rows discovery hides too. */
+/** The listed rows, and how many of the browsable ones are installed. The Updates filter and a search
+ *  list the rows discovery hides too: a plugin looked up by name must not read as uninstalled. */
 const catalogListing = memoArgs(
   (
     available: CatalogEntry[],
     hideFromBrowse: CatalogBrowserProps['hideFromBrowse'],
-    updatesOnly: boolean,
+    listHidden: boolean,
     isInstalled: CatalogBrowserProps['isInstalled']
   ) => {
     const browse = hideFromBrowse ? available.filter(entry => !hideFromBrowse(entry)) : available
 
-    const visible = updatesOnly ? available : browse
+    const visible = listHidden ? available : browse
 
     return {
       installedCount: browse.filter(isInstalled).length,
@@ -1515,7 +1515,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   useEffect(() => () => onDrilldownChange?.(false), [onDrilldownChange])
 
   const { entries, available, updateCount } = catalogRows(data ?? NO_ROWS, installed, matchInstalled, isSuperseded, sources)
-  const { installedCount, visible, visibleById } = catalogListing(available, hideFromBrowse, facets.updatesOnly, isInstalled)
+  const { installedCount, visible, visibleById } = catalogListing(available, hideFromBrowse, facets.updatesOnly || Boolean(deferredQuery), isInstalled)
   const filtered = catalogResults(visible, facets, deferredQuery, isInstalled, kind, sort, sources)
   const categories = memoCatalogCategories(visible)
   const sourceFacets = memoCatalogSources(visible, kind, sources)
