@@ -34,10 +34,37 @@ def handlers(connection):
         'approval.received': partial(approvals, connection, ack=True),
         'process.stop': partial(stop_processes, connection),
         'process.kill': partial(kill_process, connection), 'reload.mcp': partial(reload_mcp, connection),
+        'prompt_suggestion.feedback': partial(prompt_suggestion_feedback, connection),
         'file.attach': partial(attach_file, connection), 'tools.show': partial(show_tools, connection),
         'skills.reload': partial(reload_skills, connection),
         **{name: partial(subagent_control, connection, steer=name == 'subagent.steer')
            for name in ('subagent.steer', 'subagent.interrupt')}}
+
+
+async def prompt_suggestion_feedback(connection, ref, params):
+    """Record explicit composer accept or Esc dismiss on the owning authority session."""
+    action = params.get('action')
+    text = params.get('text')
+    if action not in ('accept', 'dismiss') or not isinstance(text, str) or not text.strip():
+        raise AuthorityRefusal('invalid_params')
+    if not ref.session_id or ref.session_id not in connection.authority.sessions:
+        raise AuthorityRefusal('not_found')
+    authorize(connection, ref, params, 'session:control')
+    try:
+        agent = connection.authority.agent(ref)
+    except Exception:  # health: allow BLE001 -- no resident agent (evicted/worker): feedback is a no-op
+        return {'ok': False}
+    from agent.prompt_suggestion import note_feedback
+
+    turn_id = params.get('turn_id')
+    ok = await asyncio.to_thread(
+        note_feedback,
+        agent,
+        action=action,
+        text=text.strip(),
+        turn_id=str(turn_id) if turn_id is not None else None,
+    )
+    return {'ok': bool(ok)}
 
 
 async def subagent_control(connection, ref, params, *, steer):
@@ -578,23 +605,25 @@ async def stop_processes(connection, ref, params):
         raise AuthorityRefusal('invalid_params')
     registry, targets = await _owned_targets(connection, ref, params,
                                        select=lambda p: not p.exited or p._scope_stop_pending)
+    withdrawn = await asyncio.to_thread(_stop_delegations, connection.authority, ref, 'withdraw_waiting')
 
     def kill():
         results = [registry.kill_process(pid, source='process.stop', consume_output=False) for pid in targets]
         return sum(r.get('status') in {'killed', 'already_exited'} and 'scope_stop_failed' not in r
                    for r in results)
     killed = await asyncio.to_thread(kill) if targets else 0
-    return {'killed': killed, 'delegations': await asyncio.to_thread(_interrupt_delegations, connection.authority, ref)}
+    interrupted = await asyncio.to_thread(_stop_delegations, connection.authority, ref, 'interrupt_for_session')
+    return {'killed': killed, 'delegations': withdrawn + interrupted}
 
 
-def _interrupt_delegations(authority, ref):
+def _stop_delegations(authority, ref, step):
     """Main's ``/stop`` also interrupted the background (async) delegations; here only the ones this
     session dispatched (its route or its durable id), never another chat's."""
     module = sys.modules.get('agent.subagents.background')
     if module is None:
         return 0
-    return module.interrupt_for_session(session_key=authority.sessions[ref.session_id].route,
-                                        parent_session_id=physical_target(authority, ref), reason='/stop')
+    return getattr(module, step)(session_key=authority.sessions[ref.session_id].route,
+                                 parent_session_id=physical_target(authority, ref), reason='/stop')
 
 
 def _finished_delegations(target, lineage=frozenset()):

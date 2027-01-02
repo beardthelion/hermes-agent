@@ -2294,6 +2294,7 @@ export interface ClientCapabilitiesParams {
   desktop_local?: boolean
   client?: CanonicalClientIdentity | null
   device?: UserDeviceDescriptor | UserDeviceOff | null
+  control_refusal_generation?: boolean
 }
 /** A client naming itself: ``name`` matches ``[a-z0-9][a-z0-9._-]{0,63}``, ``version`` is 1-64 printable ASCII without spaces, ``kind`` is 1-32 characters (``desktop``, ``webapp``, ``tui``, ``cli`` and ``mobile`` are known; another is kept off the label, not refused). Attribution only: on ``session.create`` (owners advertising ``session-client-v1``) and in the per-connection hello (``client.capabilities`` ``client``). */
 export interface CanonicalClientIdentity {
@@ -2347,6 +2348,7 @@ export interface ClientCapabilitiesResult {
   device_bridge_connections?: boolean
   device_bridge_allowlist?: boolean
   device_bridge_hardware?: boolean
+  control_refusal_generation?: boolean
 }
 export interface ClientActivityParams {
   sessions: string[]
@@ -4453,6 +4455,15 @@ export interface ProcessKillResult {
   [key: string]: unknown
 }
 export type ProcessKillStatus = 'killed' | 'already_exited' | 'not_found' | 'error'
+export interface PromptSuggestionFeedbackParams {
+  session_id: string
+  action: 'accept' | 'dismiss'
+  text: string
+  turn_id?: string | null
+}
+export interface PromptSuggestionFeedbackResult {
+  ok: boolean
+}
 export interface ShellExecParams {
   command: string
   profile?: string | null
@@ -7766,6 +7777,8 @@ export interface RpcMethods {
   'prompt.btw': { params: SideAgentParams; result: TaskIdResult }
   /** Send a user turn to a live session; busy sessions queue / steer / redirect instead of refusing. */
   'prompt.submit': { params: PromptSubmitParams; result: PromptSubmitResult }
+  /** Report an explicit composer accept (Tab/Right) or dismiss (Esc) for the session's active prompt suggestion. */
+  'prompt_suggestion.feedback': { params: PromptSuggestionFeedbackParams; result: PromptSuggestionFeedbackResult }
   /** Re-read, verify, and hot-swap OAuth credentials for a provider, broadcasting the updated health. */
   'provider.auth.refresh': { params: ProviderAuthRefreshParams; result: ProviderAuthRefreshResult }
   /** Current OAuth auth-health snapshots for watched providers in the active profile. */
@@ -8148,6 +8161,7 @@ export const RPC_METHODS = [
   'prompt.background',
   'prompt.btw',
   'prompt.submit',
+  'prompt_suggestion.feedback',
   'provider.auth.refresh',
   'provider.auth.status',
   'reload.env',

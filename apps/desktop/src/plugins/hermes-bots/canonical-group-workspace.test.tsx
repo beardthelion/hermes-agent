@@ -109,6 +109,8 @@ it('restores a frozen send after remount and retires only its acknowledged exact
   await waitFor(() => expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('Original'))
   expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(true)
   expect(request.mock.calls.some(c => c[1] === 'groups.send')).toBe(false)
+  // The journal can be read before the room state is: until both are there, Retry is disabled and a click is lost.
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Retry' }) as HTMLButtonElement).disabled).toBe(false))
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
   await screen.findByText('lost ACK')
   // The request was counted before it left, so this intent stays uncertain until a receipt.

@@ -44,7 +44,7 @@ import {
   SENSITIVE_PROMPTS
 } from './overlayStore.js'
 import { togglePasteSections } from './pasteStore.js'
-import { handlePromptSuggestionKey } from './promptSuggestionStore.js'
+import { $promptSuggestion, handlePromptSuggestionKey } from './promptSuggestionStore.js'
 import { respondToServerRequest } from './serverRequestStore.js'
 import { turnController } from './turnController.js'
 import { patchTurnState } from './turnStore.js'
@@ -278,18 +278,37 @@ function tabCompletion({ liveInputRef, state }: Pick<InputHandlerContext['compos
  * Esc backtrack. True when the key was consumed. */
 function handleLeadKeys(
   key: Key,
-  composer: Pick<InputHandlerContext['composer'], 'liveInputRef' | 'suggestion'>,
-  o: Parameters<typeof handleEscBacktrack>[0]
+  composer: Pick<InputHandlerContext['composer'], 'ghostApiRef' | 'liveInputRef' | 'suggestion'>,
+  o: Parameters<typeof handleEscBacktrack>[0] & { rpc?: InputHandlerContext['gateway']['rpc'] }
 ): boolean {
   const suggestion = o.isVoiceKey ? null : composer.suggestion
+  const liveDraft = composer.liveInputRef?.current ?? o.cState.input
+  const ghostApi = composer.ghostApiRef?.current ?? null
+
+  if (ghostApi?.isSubmitPending()) {
+    return false
+  }
+
+  const reportSuggestionFeedback = (action: 'accept' | 'dismiss', text: string) => {
+    const sid = o.live.sid
+    if (!sid || !o.rpc) {
+      return
+    }
+    const turnId = $promptSuggestion.get().track.turnId
+    void o.rpc('prompt_suggestion.feedback', { action, session_id: sid, text, turn_id: turnId }).catch(() => {})
+  }
 
   return (
     handlePromptSuggestionKey(
       key,
       suggestion,
       o.cState.completions.length > 0,
-      o.cActions.setInput,
-      composer.liveInputRef?.current
+      ghostApi ? ghostApi.acceptText : o.cActions.setInput,
+      liveDraft,
+      o.cState.input,
+      ghostApi ? ghostApi.isCaretAtEnd() : liveDraft.length === 0,
+      ghostApi ? ghostApi.canPaintSuffix : undefined,
+      reportSuggestionFeedback
     ) || handleEscBacktrack(o)
   )
 }
@@ -751,10 +770,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
     }
 
     const leadHandled = handleLeadKeys(key, composer, {
-      actions,
-      cActions,
-      cState,
-      gw: gateway.gw,
+      actions, cActions, cState, gw: gateway.gw, rpc: gateway.rpc,
       hasSelection: terminal.hasSelection,
       isBlocked,
       isDouble,
