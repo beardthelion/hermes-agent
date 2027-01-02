@@ -150,9 +150,10 @@ function DelegateTitle({ rows }: { rows: readonly DelegateRow[] }) {
 }
 
 /** A call's title over its list of subagents. The title folds the list away and back, and remembers which. */
-export const DelegateCard: FC<DelegateCall & { defaultOpen?: boolean }> = memo(function DelegateCard({
+export const DelegateCard: FC<DelegateCall & { defaultOpen?: boolean; showActivity?: boolean }> = memo(function DelegateCard({
   args,
   defaultOpen = true,
+  showActivity = true,
   result,
   toolCallId
 }) {
@@ -174,7 +175,7 @@ export const DelegateCard: FC<DelegateCall & { defaultOpen?: boolean }> = memo(f
           <DelegateTitle rows={rows} />
         </ScaffoldRow>
       </div>
-      {open && <WorkTaskList tasks={tasks} />}
+      {open && <WorkTaskList showActivity={showActivity} tasks={tasks} />}
     </div>
   )
 })

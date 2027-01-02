@@ -105,6 +105,7 @@ export function OverviewSubagents({ focusedId }: { focusedId: null | string }) {
               args={call.args}
               defaultOpen={call === calls[0]}
               result={call.result}
+              showActivity={false}
               toolCallId={call.toolCallId}
             />
           </div>

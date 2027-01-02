@@ -221,17 +221,19 @@ function helperStates(tasks: readonly WorkTaskRowModel[]): Map<string, HelperSta
 /** One named task: its name, its live line, and what it is doing or how it ended. Its activity folds underneath. */
 export const WorkTaskRow = memo(function WorkTaskRow({
   helpers,
+  showActivity = true,
   task
 }: {
   /** The agents below this one: while any works, its own silence is waiting. */
   helpers?: HelperState
+  showActivity?: boolean
   task: WorkTaskRowModel
 }): ReactNode {
   const view = useSessionView()
   const { t } = useI18n()
   const copy = t.assistant.thread.work
   const [open, setOpen] = useState(false)
-  const hasActivity = task.activity.length > 0
+  const hasActivity = showActivity && task.activity.length > 0
   const sessionId = task.sessionId
   const toggleOpen = useCallback(() => setOpen(current => !current), [])
   const openSession = useCallback(() => {
@@ -307,7 +309,7 @@ export const WorkTaskRow = memo(function WorkTaskRow({
 })
 
 /** A run of delegated children, in dispatch order. A settled row keeps its place, its line and its result. */
-export const WorkTaskList = memo(function WorkTaskList({ tasks }: { tasks: readonly WorkTaskRowModel[] }): ReactNode {
+export const WorkTaskList = memo(function WorkTaskList({ showActivity = true, tasks }: { showActivity?: boolean; tasks: readonly WorkTaskRowModel[] }): ReactNode {
   const traced = tasks.some(task => task.trace)
 
   const rows = useMemo(
@@ -331,7 +333,7 @@ export const WorkTaskList = memo(function WorkTaskList({ tasks }: { tasks: reado
         data-traced={traced ? '' : undefined}
       >
         {tasks.map(task => (
-          <WorkTaskRow helpers={helpers.get(task.id)} key={task.id} task={task} />
+          <WorkTaskRow helpers={helpers.get(task.id)} key={task.id} showActivity={showActivity} task={task} />
         ))}
         {traced && <AgentTraceCanvas rows={rows} />}
       </ul>

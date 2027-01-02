@@ -158,6 +158,8 @@ def _steer(leg, goal, text, shot):
         return "no controls"
     leg.cdp("Input.insertText", text=text)
     leg.hold(0.4)
+    if leg.eval("!!document.querySelector('.portal-overview [data-slot=aui_work-task-activity]')"):
+        raise AssertionError("The side panel exposed the activity log")
     leg.shot(f"{shot}-typed")
     _row(leg, goal, "[...row.querySelectorAll('button')].find(b => b.innerText.trim() === 'Steer')")
     leg.hold(1.2)
@@ -204,6 +206,11 @@ def _start(leg):
     leg.hold(1.5)
     leg.dismiss_first_run()
     leg.wait_for(f"!!{VISIBLE}", 60, "the composer")
+    if os.environ.get("TRACE_FOCUSED"):
+        leg.eval("""[...document.querySelectorAll('button[aria-expanded=true]')]
+            .find(b => b.offsetWidth && /^(Hide chats|Hide sidebar|Hide left sidebar)$/i.test(b.ariaLabel))?.click()""")
+        leg.hold(1)
+        leg.shot("focused")
     leg.eval(f"{VISIBLE}.focus()")
     leg.eval("document.execCommand('selectAll'); document.execCommand('delete')")
     leg.cdp("Input.insertText", text=PROMPT)
