@@ -40,6 +40,7 @@ from agent.redaction.nvidia_keys import NVIDIA_KEY_PATTERN
 from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher
 from agent.redaction.process_env import looks_up_environ_through_a_pipe, prints_process_environment
 from agent.redaction.shell_assignment import env_sub
+from agent.redaction.word_edges import _is_word_end, _is_word_start
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
     may_have_assignment_key, redact_credential_store_lines,
@@ -412,26 +413,6 @@ _PATH_OR_VAR_VALUE_RE = re.compile(rf"^(?:{_SHELL_VAR_REF}|\$\(|~|/)(?:[\w./:-]+
 # (``/wJalrXUtnFEMIK7MDENG/bPxRf…``) is a secret that happens to start with a path character,
 # whereas ``/home/u/.docker`` / ``~/.ssh/id_rsa`` / ``S.gpg-agent.ssh`` never clear that bar.
 _OPAQUE_PATH_SEGMENT_RE = re.compile(r"(?=[^.]*[a-z])(?=[^.]*[A-Z])(?=[^.]*[0-9])[^.]{16,}")
-
-
-def _is_word_start(s: str, i: int) -> bool:
-    """True if position ``i`` in ``s`` begins a word (edge, non-letter before, camelCase/acronym boundary)."""
-    if i == 0:
-        return True
-    prev, cur = s[i - 1], s[i]
-    if not prev.isalpha() or (cur.isupper() and prev.islower()):  # clientSecret
-        return True
-    return cur.isupper() and prev.isupper() and i + 1 < len(s) and s[i + 1].islower()  # APIToken
-
-
-def _is_word_end(s: str, j: int, *, allow_plural: bool = True) -> bool:
-    """True if position ``j`` (exclusive end) in ``s`` ends a word; one trailing ``s`` is absorbed."""
-    if j >= len(s):
-        return True
-    cur = s[j]
-    if not cur.isalpha() or (cur.isupper() and s[j - 1].islower()):  # secretKey
-        return True
-    return allow_plural and cur in "sS" and _is_word_end(s, j + 1, allow_plural=False)
 
 
 def _has_word_bounded_keyword(key: str, keyword_re: re.Pattern[str]) -> bool:
