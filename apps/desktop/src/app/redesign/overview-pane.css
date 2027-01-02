@@ -823,7 +823,7 @@
 
 .portal-overview-delegation .work-task-actions :is(input, button) {
   height: 1.875rem;
-  border-radius: 0.5rem;
+  border-radius: var(--portal-radius-control);
 }
 
 .portal-overview-delegation .work-task-detail-text {
