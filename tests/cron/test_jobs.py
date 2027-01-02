@@ -1231,6 +1231,57 @@ class TestBadNextRunAtRecovery:
         assert any(j["id"] == "good-sibling" for j in due2)
 
 
+class TestMalformedStoredSkills:
+    """Regression: a hand-edited scalar/dict ``skills`` must not abort the due
+    scan or the listing, and a mapping's keys must never become skill names.
+
+    ``_get_due_jobs_locked`` applies ``_apply_skill_fields`` before its per-job
+    try, so ``list(skills)`` used to raise for a scalar and turn a dict into a
+    list of keys for every reader that sees the stored record.
+    """
+
+    @pytest.mark.parametrize("bad_skills", [5, {"alpha": 1, "beta": 2}])
+    def test_malformed_stored_skills_keeps_healthy_due_sibling(self, hermes_home, bad_skills):
+        now = datetime.now(UTC)
+        past = (now - timedelta(seconds=30)).isoformat()
+
+        bad_job = {
+            "id": "bad-skills",
+            "prompt": "Poisoned",
+            "skills": bad_skills,
+            "schedule": {"kind": "interval", "minutes": 60},
+            "next_run_at": past,
+            "enabled": True,
+            "created_at": past,
+        }
+        good_job = {
+            "id": "good-sibling",
+            "prompt": "Healthy",
+            "schedule": {"kind": "interval", "minutes": 5},
+            "next_run_at": past,
+            "enabled": True,
+            "created_at": past,
+        }
+        save_jobs([bad_job, good_job])
+
+        # Selection: the scan must not raise and must still return the sibling.
+        due = get_due_jobs()
+        ids = [j["id"] for j in due]
+        assert "good-sibling" in ids, f"healthy sibling starved: {ids}"
+        for job in due:
+            if job["id"] == "bad-skills":
+                assert job["skills"] == [], f"malformed skills became names: {job['skills']}"
+
+        # Listing: neither reader crashes, and dict keys do not become skills.
+        listed = {j["id"]: j for j in list_jobs()}
+        assert "good-sibling" in listed
+        assert listed["bad-skills"]["skills"] == []
+        assert get_job("bad-skills")["skills"] == []
+
+        # Stable on a second tick.
+        assert any(j["id"] == "good-sibling" for j in get_due_jobs())
+
+
 class TestPerJobScanContainment:
     """Structural guard: ANY per-job exception in the due scan must degrade to
     skipping that one job for the tick — never abort the scan and starve

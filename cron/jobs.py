@@ -446,13 +446,20 @@ def _job_output_dir(job_id: str) -> Path:
 
 
 def _normalize_skill_list(skill: Optional[str] = None, skills: Optional[Any] = None) -> list[str]:
-    """Normalize legacy/single-skill and multi-skill inputs into a unique ordered list."""
+    """Normalize legacy/single-skill and multi-skill inputs into a unique ordered list.
+
+    ``jobs.json`` is hand-editable: ``list(skills)`` raises for a scalar and turns a
+    mapping into its keys, which would silently become skill names. A stored value
+    that is not a list/tuple/string is meaningless, not fatal — treat it as absent.
+    """
     if skills is None:
         raw_items = [skill] if skill else []
     elif isinstance(skills, str):
         raw_items = [skills]
+    elif isinstance(skills, (list, tuple)):
+        raw_items = skills
     else:
-        raw_items = list(skills)
+        raw_items = []
     normalized: list[str] = []
     for item in raw_items:
         text = str(item or "").strip()
@@ -3319,7 +3326,16 @@ def _get_due_jobs_locked() -> list[dict[str, Any]]:
     raw_jobs = load_jobs()
     scan = _DueScan(raw_jobs, _hermes_now())
     scan.needs_save = _normalize_due_scan_records(raw_jobs)
-    jobs = [_apply_skill_fields(j) for j in copy.deepcopy(raw_jobs)]
+    jobs: list[dict[str, Any]] = []
+    for raw in copy.deepcopy(raw_jobs):
+        # Preparation is part of per-job containment: one malformed record must not
+        # abort the scan before the per-job try below, starving healthy siblings.
+        try:
+            jobs.append(_apply_skill_fields(raw))
+        except Exception:
+            logger.exception(
+                "Skipping malformed cron job %r during due-scan preparation",
+                raw.get("name") or raw.get("id") or "?")
     # One-shot run-claim TTL, resolved once per scan (see _oneshot_run_claim_ttl_seconds).
     run_claim_ttl = _oneshot_run_claim_ttl_seconds()
 

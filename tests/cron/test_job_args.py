@@ -8,7 +8,7 @@ through get_hermes_home(), which is per-profile.
 """
 
 from hermes_constants import get_hermes_home
-from cron.job_args import _validate_cron_script_path
+from cron.job_args import _format_job, _validate_cron_script_path
 
 
 class TestValidateCronScriptPath:
@@ -34,3 +34,20 @@ class TestValidateCronScriptPath:
         scripts_dir = get_hermes_home() / "scripts"
         error = _validate_cron_script_path("/etc/passwd")
         assert str(scripts_dir) in error
+
+
+class TestFormatJobMalformedStoredFields:
+    """A hand-edited jobs.json record must not break the listing formatter:
+    a scalar ``context_from`` is not iterable and a mapping's keys are not skills.
+    """
+
+    def test_scalar_context_from_and_mapping_skills(self):
+        formatted = _format_job({
+            "id": "abcdef012345",
+            "prompt": "Poisoned",
+            "skills": {"alpha": 1},
+            "context_from": 5,
+        })
+        assert formatted["skills"] == []
+        assert "continuity" not in formatted
+        assert "context_from" not in formatted

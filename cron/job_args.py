@@ -234,6 +234,10 @@ def _canonical_skills(skill: Optional[str] = None, skills: Optional[Any] = None)
         skills = [skill] if skill else []
     elif isinstance(skills, str):
         skills = [skills]
+    elif not isinstance(skills, (list, tuple)):
+        # Hand-edited jobs.json: a scalar is not iterable and a mapping's keys are
+        # not skill names. Listing must show no skills rather than crash or invent any.
+        skills = []
     # `item or ""`: a None entry must drop out, not stringify to "None".
     return list(dict.fromkeys(_clean_str_list(item or "" for item in skills)))
 
@@ -552,6 +556,9 @@ def _format_job(job: dict[str, Any]) -> dict[str, Any]:
     stored_refs = job.get("context_from") or []
     if isinstance(stored_refs, str):
         stored_refs = [stored_refs]
+    elif not isinstance(stored_refs, (list, tuple)):
+        # Hand-edited jobs.json: a scalar context_from is meaningless, not fatal.
+        stored_refs = []
     is_self = lambda r: str(r).strip().lower() == "self" or r == job.get("id")
     if any(is_self(r) for r in stored_refs):
         result["continuity"] = True
