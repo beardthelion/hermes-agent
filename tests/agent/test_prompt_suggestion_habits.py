@@ -453,6 +453,7 @@ def test_note_feedback_and_edit_after_accept_end_to_end(tmp_path, monkeypatch):
             [{"role": "user", "content": "run tests"}, {"role": "assistant", "content": "Done."}],
             turn,
         )
+    prompt_suggestion.flush_habit_writes()
     assert "run tests" in habits.top_habits(scope=scope)
 
     # Composer reports Tab accept, user rewrites to "run desktop e2e" and sends -> suppresses "run tests".
@@ -464,6 +465,7 @@ def test_note_feedback_and_edit_after_accept_end_to_end(tmp_path, monkeypatch):
         [{"role": "user", "content": "run desktop e2e"}, {"role": "assistant", "content": "Done."}],
         "t3",
     )
+    prompt_suggestion.flush_habit_writes()
     assert "run tests" not in habits.top_habits(scope=scope)
 
     # Composer reports Esc dismiss -> immediately suppresses and voids pending offer.
@@ -472,7 +474,45 @@ def test_note_feedback_and_edit_after_accept_end_to_end(tmp_path, monkeypatch):
         [{"role": "user", "content": "run desktop e2e"}, {"role": "assistant", "content": "Done."}],
         "t4",
     )
+    prompt_suggestion.flush_habit_writes()
     assert "run desktop e2e" in habits.top_habits(scope=scope)
     prompt_suggestion.note_published(capture, "run desktop e2e")
     assert prompt_suggestion.note_feedback(agent, action="dismiss", text="run desktop e2e") is True
     assert "run desktop e2e" not in habits.top_habits(scope=scope)
+
+
+def test_capture_after_turn_offloads_habit_write_off_turn_thread(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(prompt_suggestion, "enabled", lambda: True)
+    started = threading.Event()
+    release = threading.Event()
+    recorded = []
+
+    def slow_record(**kwargs):
+        started.set()
+        release.wait(timeout=2.0)
+        recorded.append(kwargs["user_text"])
+        return True
+
+    monkeypatch.setattr(habits, "record_turn_outcome", slow_record)
+    agent = SimpleNamespace(
+        platform="tui",
+        session_cwd=str(tmp_path),
+        _last_turn_usage={"cache_read_tokens": 0, "cache_write_tokens": 0, "output_tokens": 10},
+    )
+
+    t0 = time.monotonic()
+    prompt_suggestion.capture_after_turn(
+        agent,
+        [{"role": "user", "content": "check CI"}, {"role": "assistant", "content": "Done."}],
+        "t-bg",
+    )
+    elapsed = time.monotonic() - t0
+    assert elapsed < 0.1, f"capture_after_turn blocked foreground turn thread for {elapsed:.3f}s"
+    assert started.wait(timeout=2.0)
+    release.set()
+    prompt_suggestion.flush_habit_writes()
+    assert recorded == ["check CI"]

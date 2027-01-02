@@ -18,9 +18,11 @@ from __future__ import annotations
 
 import logging
 import os
+import queue
 import re
+import threading
 from dataclasses import dataclass
-from typing import Any, Literal, Optional
+from typing import Any, Callable, Literal, Optional
 
 from agent.prompt_caching import declared_cache_spec
 
@@ -44,6 +46,47 @@ _BACKOFF_AFTER = 20
 _BACKOFF_EVERY = 10
 _BACKOFF_ATTR = "_prompt_suggestion_backoff"
 _CAPTURE_SCOPES: dict[str, Optional[str]] = {}  # turn_id -> workspace scope hash (survives agent GC)
+_HABIT_QUEUE: queue.Queue[Callable[[], Any]] = queue.Queue(maxsize=64)
+_HABIT_WORKER_LOCK = threading.Lock()
+_HABIT_WORKER: Optional[threading.Thread] = None
+
+
+def _habit_worker_loop() -> None:
+    while True:
+        task = _HABIT_QUEUE.get()
+        try:
+            task()
+        except Exception:  # health: allow BLE001 -- background habit write is best-effort
+            logger.debug("background prompt-suggestion habit write failed", exc_info=True)
+
+
+def _enqueue_habit_write(task: Callable[[], Any]) -> None:
+    """Queue a habit-store write onto a single FIFO daemon thread (0 ms on the turn thread)."""
+    global _HABIT_WORKER
+    with _HABIT_WORKER_LOCK:
+        if _HABIT_WORKER is None or not _HABIT_WORKER.is_alive():
+            _HABIT_WORKER = threading.Thread(  # health: allow HX012 -- keep habit disk I/O off the turn thread
+                target=_habit_worker_loop, name="hermes-prompt-habits", daemon=True,
+            )
+            _HABIT_WORKER.start()
+    try:
+        _HABIT_QUEUE.put_nowait(task)
+    except queue.Full:
+        logger.debug("prompt-suggestion habit queue full; dropping write")
+
+
+def flush_habit_writes(timeout: float = 2.0) -> None:
+    """Wait until queued background habit writes finish (used by background predict and tests)."""
+    with _HABIT_WORKER_LOCK:
+        worker = _HABIT_WORKER
+    if worker is None or not worker.is_alive():
+        return
+    done = threading.Event()
+    try:
+        _HABIT_QUEUE.put(done.set, timeout=timeout)
+    except queue.Full:
+        return
+    done.wait(timeout=timeout)
 
 
 @dataclass
@@ -252,11 +295,18 @@ def capture_after_turn(agent: Any, messages: list[dict[str, Any]], turn_id: str,
     if not enabled():
         return
     scope = _agent_scope(agent)
-    record_turn_outcome(
-        user_text=_last_user_text(messages),
-        offered=offered,
-        accepted=was_accepted,
-        scope=scope,
+    user_text = _last_user_text(messages)
+    from hermes_constants import get_hermes_home
+
+    hermes_home = get_hermes_home()
+    _enqueue_habit_write(
+        lambda: record_turn_outcome(
+            user_text=user_text,
+            offered=offered,
+            accepted=was_accepted,
+            scope=scope,
+            hermes_home=hermes_home,
+        )
     )
     if not _worth_predicting(agent, messages) or not _due(state):
         return
@@ -307,6 +357,7 @@ def build_prediction_prompt(*, scope: Optional[str] = None) -> str:
     """The trailing uncached prediction prompt, enriched with promoted cross-session user habits."""
     from agent.prompt_suggestion.habits import format_habit_context, top_habits
 
+    flush_habit_writes(timeout=0.5)
     return PROMPT + format_habit_context(top_habits(scope=scope))
 
 
