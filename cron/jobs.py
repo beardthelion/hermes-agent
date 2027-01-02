@@ -34,6 +34,7 @@ from agent.deadline import poll_until
 from hermes_constants import get_hermes_home
 from cron.constants import CLAIM_TTL_INACTIVITY_HEADROOM, FIRE_CLAIM_SKEW_SECONDS, FIRE_CLAIM_TTL_SECONDS
 from cron.env_settings import cron_env_setting
+from cron.output_retention import prune_job_output
 from cron.jobs_invariants import _validate_job_mode_invariants, validate_pause_options, validate_schedule_knobs
 from cron.jobs_tristate import normalize_catch_up as _normalize_catch_up, normalize_wrap_response
 from cron.jobs_model_pin import _main_model_pin
@@ -41,9 +42,9 @@ from cron.jobs_normalize import (
     _normalize_base_url, _normalize_context_from, _normalize_enabled_toolsets, _normalize_failure_deliver,
     _normalize_job_optional_text, drop_default_mark_on_tool_edit,
 )
-from cron import jobs_time
+from cron import clock_correction, jobs_time
 from cron.scheduler_ownership import _claim_owner_is_dead
-from cron import extra_fire, jobs_error_text, store_health
+from cron import extra_fire, jobs_error_text, oneshot_retry, store_health
 from typing import Optional, Dict, List, Any, Callable, Set, Tuple, Union, Collection
 
 logger = logging.getLogger(__name__)
@@ -2127,13 +2128,17 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
         jobs_time.prune_inherited_knobs(updated)
     if "jitter_seconds" in updates:
         jobs_time.prune_inherited_knobs(updated)
+    if {"schedule", "timezone"}.intersection(updates):
+        updated[clock_correction.SET_AT_KEY] = _hermes_now().isoformat()
     if "schedule" in updates:
         _apply_schedule_update(updated, updates, job_id)
         # next_run_at now follows the new schedule; a stale quota_hold_until would only shield
         # the record from the stale-error re-arm while no longer describing where it is
         # parked. The next fire re-parks (with a fresh notice) if the window is still closed.
         from cron.quota_hold import clear_state as _clear_quota_hold
+        from cron.unreachable_retry import clear_state as _clear_retry
         _clear_quota_hold(updated)
+        _clear_retry(updated)  # a re-run parked under the old schedule
     elif "timezone" in updates and updated.get("state") != "paused":
         # The instant on file was computed in the OLD zone; leaving it would make the new
         # zone fire it at the wrong wall clock (or skip it). Only overwrite when the new
@@ -2149,6 +2154,7 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
     if shown_next_run and updated.get("next_run_at") != shown_next_run and effective_job_state(updated) != "paused":
         updated["next_run_at"] = shown_next_run
         updated.pop("pending_slot", None)
+    extra_fire.keep_moved_slot(job, updated, _hermes_now())
     _reject_terminal_activation(job, updated, job_id)
     return updated
 
@@ -2556,24 +2562,29 @@ def mark_job_run(
                     job_id)
                 return False
         now = _hermes_now().isoformat()
+        from cron.unreachable_retry import clear_state, drop_retry, keep_retry, plan_retry
+
         extra = extra_fire.is_extra(job)  # read before the outcome clears the claim
         held = extra_fire.held_markers(job) if extra else {}
+        if extra:
+            clock_correction.keep_proof(job, datetime.fromisoformat(now))
         _record_run_outcome(job, success, error, delivery_error, status, now, silent=silent)
         job.update(held)  # a run-now queued mid-run is its own fire, not this one
         if execution_id is not None:  # retire ids recovery can no longer replay; latest stays last
             from cron.scheduler_authority import replayable_completions as live
             job["canonical_completions"] = [*live(job_id, job.get("canonical_completions")), execution_id]
         if extra:  # a manual run: repeat budget and pending occurrence untouched
+            if success:
+                drop_retry(job)
             extra_fire.settle(job, now)
-        else:
+        elif success or not model_unreachable or not oneshot_retry.park(job):
             _advance_after_run(job, now, ladder_rung=ladder_rung)
         from cron import quota_hold
-        from cron.unreachable_retry import clear_state, plan_retry
 
         if not success and (model_unreachable or storage_busy) and not is_terminal_job(job):
             plan_retry(job, cause="storage_busy" if storage_busy else "model_unreachable")
-        else:
-            # Any run past the transient gate (either outcome) resets the re-run ladder.
+        elif success or not extra or not keep_retry(job, now, extra):  # a failed run-now keeps the parked re-run
+            # Any other run past the transient gate (either outcome) resets the re-run ladder.
             clear_state(job)
         if not success and quota_hold_seconds and not is_terminal_job(job):
             quota_hold.plan_hold(job, quota_hold_seconds, recover_consumed_fire=recover_consumed_fire)
@@ -2630,7 +2641,6 @@ def claim_dispatch(job_id: str) -> bool:
             # A prior tick claimed the dispatch then died — a genuinely wedged claim. Remove it so
             # it stops appearing due, leaving an operator-visible diagnostic.
             jobs.pop(i)
-            # See #73973.
             save_jobs(jobs, removed_ids={job_id})
             from cron.jobs_oneshot_diagnostics import write_wedged
             write_wedged(job)
@@ -2791,7 +2801,8 @@ def claim_job_for_fire(
         if (instant is not None
                 and datetime.fromisoformat(instant) - now >= timedelta(seconds=FIRE_CLAIM_SKEW_SECONDS)):
             instant = None
-        if not manual_fire and redelivered_occurrence_taken(job, occurrence, instant):
+        if not manual_fire and (extra_fire.moved_away(job, occurrence)
+                                or redelivered_occurrence_taken(job, occurrence, instant)):
             return False
         if instant and completed_occurrence(job, instant):
             if job.get("schedule", {}).get("kind") in {"cron", "interval"}:
@@ -2803,6 +2814,8 @@ def claim_job_for_fire(
             return False
         if force:
             _activate_job_record(job)
+        if manual_fire:
+            clock_correction.keep_proof(job, now)
         # Per-acquisition token: a process may legitimately reclaim its own stale lease, and the
         # previous runner must not heartbeat the new claim merely because hostname + PID match.
         job["fire_claim"] = {"at": now.isoformat(), "by": f"{_machine_id()}:{uuid.uuid4().hex}"}
@@ -2894,8 +2907,7 @@ def get_due_jobs() -> list[dict[str, Any]]:
     """Return all jobs due now. A recurring job more than one period stale (gateway down, or a run
     overran the interval) has its backlog collapsed — next_run_at fast-forwards so nothing
     burst-fires — but still fires ONCE now (via mark_job_run, consuming one ``repeat.times`` run),
-    avoiding the perpetual-defer loop (#33315) for runs longer than interval + grace.
-    """
+    avoiding the perpetual-defer loop (#33315) for runs longer than interval + grace."""
     from cron.occurrences import shared_ledger_connection
 
     with _jobs_lock(), shared_ledger_connection():  # one executions.db open per scan (#133883)
@@ -2908,6 +2920,7 @@ class _DueScan:
 
     raw_jobs: list[dict[str, Any]]
     now: datetime
+    store_key: str = field(default_factory=store_health.active_store_key)
     needs_save: bool = False
     removed: set[str] = field(default_factory=set)
     # Miss/catch-up metrics, emitted once the save that persists the scan's repairs lands: an
@@ -2921,6 +2934,8 @@ class _DueScan:
         """Write *fields* onto the raw record for *job_id* and flag a save (no-op if missing)."""
         rj = self.find(job_id)
         if rj is not None:
+            if "next_run_at" in fields:
+                fields[clock_correction.SET_AT_KEY] = self.now.isoformat()
             rj.update(fields)
             self.needs_save = True
 
@@ -3214,6 +3229,7 @@ def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float)
         return False
 
     next_run = _restore_unclaimed_slot(job, scan) or job.get("next_run_at") or _recover_missing_next_run(job, scan)
+    next_run = clock_correction.reanchor(job, scan, next_run)
     if not next_run:
         return False
     # A pinned job's stored instant must be normalized into ITS zone: the cron repair and
@@ -3274,7 +3290,6 @@ def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float)
     # late.
     if not manual_run and recurring:
         lateness = max(0.0, _elapsed_seconds(now, d.next_run_dt))
-        # See #99879.
         dispatch_stamp = {
             "scheduled_at": next_run,
             "dispatched_at": now.isoformat(),
@@ -3354,28 +3369,6 @@ def _cron_output_keep() -> int:
     return _cron_config_number("output_retention", _CRON_OUTPUT_DEFAULT_KEEP, int)
 
 
-def _prune_job_output(job_output_dir: Path, keep: int) -> int:
-    """Remove the oldest ``*.md`` run-output files beyond *keep*; returns count deleted. Filenames
-    are timestamps, so a reverse lexical sort is newest-first. Non-positive *keep* disables pruning;
-    failures are swallowed so they can never break output saving."""
-    if keep <= 0:
-        return 0
-    try:
-        files = sorted(
-            (f for f in job_output_dir.glob("*.md") if f.is_file()),
-            key=lambda f: f.name, reverse=True)
-    except OSError:
-        return 0
-    deleted = 0
-    for stale in files[keep:]:
-        try:
-            stale.unlink()
-            deleted += 1
-        except OSError as exc:
-            logger.debug("Failed to prune cron output %s: %s", stale.name, exc)
-    return deleted
-
-
 def save_job_output(job_id: str, output: str):
     """Save job output to file."""
     ensure_dirs()
@@ -3386,7 +3379,7 @@ def save_job_output(job_id: str, output: str):
     atomic_write_text(output_file, output, tmp_prefix=".output_", mode=0o600)
     _secure_file(output_file)
     # Bound per-job output growth so long-running deploys don't fill the disk (#52383).
-    _prune_job_output(job_output_dir, _cron_output_keep())
+    prune_job_output(job_output_dir, _cron_output_keep())
     return output_file
 
 
