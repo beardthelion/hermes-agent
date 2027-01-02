@@ -9,6 +9,7 @@ import {
   ScaffoldRow,
   WORK_STATUS_SUCCESS_CLASS
 } from '@/components/chat/scaffold-row'
+import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import type { Translations } from '@/i18n/types'
 import { ArrowUpRight } from '@/lib/icons'
@@ -281,16 +282,17 @@ export const WorkTaskRow = memo(function WorkTaskRow({
             <span className={SCAFFOLD_META_CLASS}>{formatDurationSeconds(task.durationSeconds)}</span>
           )}
           {sessionId && (
-            <button
-              aria-label={copy.openTask(task.goal)}
-              className="ms-auto inline-flex size-5 shrink-0 items-center justify-center rounded text-(--conversation-scaffold-meta) transition-colors hover:text-(--conversation-scaffold-text) focus-visible:text-(--conversation-scaffold-text) focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-(--ui-focus)"
-              data-slot="aui_work-task-open"
-              onClick={openSession}
-              title={t.assistant.tool.delegateOpenChat}
-              type="button"
-            >
-              <ArrowUpRight aria-hidden className="size-3" />
-            </button>
+            <Tip label={t.assistant.tool.delegateOpenChat}>
+              <button
+                aria-label={copy.openTask(task.goal)}
+                className="ms-auto inline-flex size-5 shrink-0 items-center justify-center rounded text-(--conversation-scaffold-meta) transition-colors hover:text-(--conversation-scaffold-text) focus-visible:text-(--conversation-scaffold-text) focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-(--ui-focus)"
+                data-slot="aui_work-task-open"
+                onClick={openSession}
+                type="button"
+              >
+                <ArrowUpRight aria-hidden className="size-3" />
+              </button>
+            </Tip>
           )}
         </div>
       </div>
