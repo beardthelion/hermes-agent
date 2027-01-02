@@ -58,11 +58,22 @@ def _env_ref_lookup(name: str) -> Optional[str]:
                 ss.override_names_routed_home()):
             return ss.override_home_secret(name)
         staged = _STAGED_ENVIRON.get()
-        return os.environ.get(name) if staged is None else staged.get(process_env_key(name))
+        if staged is not None:
+            return staged.get(process_env_key(name))
+        getter = getattr(sys.modules.get("gateway.bridged_env"), "committed_env_get", None)
+        return getter(name) if getter is not None else os.environ.get(name)
     return ss.get_secret(name)
 
 
 _ENV_REF_RE = re.compile(r"\${([^}]+)}")
+
+
+def env_ref_scan_text(text: str) -> str:
+    """The part of *text* a ``${...}`` ref can occupy: everything through its last ``}``.
+    Nothing past the last ``}`` can match, and ``[^}]+`` scans to the end of the string from every
+    unclosed ``${`` — quadratic on a long damaged value (#180418) — so callers run the regex on
+    this prefix only and keep the rest verbatim."""
+    return text[:text.rfind("}") + 1]
 
 
 def _env_expand_match(m: re.Match) -> str:
@@ -110,7 +121,8 @@ def _env_ref_var_name(ref: str) -> Optional[str]:
 def _expand_env_vars(obj):
     """Recursively expand ``${VAR}`` / ``${env:VAR}`` in string values (keys/non-strings untouched)."""
     if isinstance(obj, str):
-        return _ENV_REF_RE.sub(_env_expand_match, obj)
+        head = env_ref_scan_text(obj)
+        return _ENV_REF_RE.sub(_env_expand_match, head) + obj[len(head):]
     if isinstance(obj, dict):
         return {k: _expand_env_vars(v) for k, v in obj.items()}
     if isinstance(obj, list):
