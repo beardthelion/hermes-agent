@@ -145,7 +145,8 @@ describe('delegate tasks', () => {
 
     const activity = container.querySelector('[data-slot="aui_work-task-activity"]')
 
-    expect(activity?.textContent).toBe('Checked calendar connection · 56s')
+    expect(activity?.querySelector('li')?.firstChild?.textContent).toBe('Checked calendar connection')
+    expect(activity?.querySelector('.work-task-log-time')?.textContent).toBe('56s')
     expect(activity?.textContent).not.toContain('Checked inbox connection')
     expect(getByRole('button', { name: /Tomorrow's events/ }).getAttribute('aria-expanded')).toBe('true')
   })
@@ -208,7 +209,7 @@ describe('live rows', () => {
     expect(progressLine(container)).toBeUndefined()
 
     act(() => upsertSubagent(SESSION, child('Read docs', { ...helper, status: 'completed', summary: 'Nothing new' }), false, 'subagent.complete'))
-    expect(details(container)).toEqual(['Terminal("git log")', 'Nothing new'])
+    expect(details(container)).toEqual(['Terminal git log', 'Nothing new'])
 
     act(() => upsertSubagent(SESSION, child('Audit', { status: 'completed', summary: 'Two gaps found' }), false, 'subagent.complete'))
     act(() => pruneFinishedSessionSubagents(SESSION))
@@ -343,6 +344,24 @@ describe('live rows', () => {
       'Done',
       '2 * 3 ** 4'
     ])
+  })
+
+  it('opens to each step as its tool and argument, without the terminal spinner', () => {
+    upsertSubagent(SESSION, child('Audit'), true, 'subagent.start')
+    upsertSubagent(SESSION, child('Audit', { tool_name: 'read_file', tool_preview: 'README.md' }), false, 'subagent.tool')
+    upsertSubagent(SESSION, child('Audit', { text: '(⊙_⊙) mulling...' }), false, 'subagent.thinking')
+    upsertSubagent(SESSION, child('Audit', { text: 'Checking the docs next.' }), false, 'subagent.thinking')
+
+    const { container, getByRole } = renderCard(
+      { tasks: [{ goal: 'Audit' }] },
+      { delegation_id: 'deleg_trace', goals: ['Audit'], status: 'dispatched' }
+    )
+
+    fireEvent.click(getByRole('button', { name: 'Audit' }))
+    const lines = [...container.querySelectorAll('[data-slot="aui_work-task-activity"] > li')]
+
+    expect(lines.map(line => [...line.children].map(part => part.textContent))).toEqual([['Read File', 'README.md'], []])
+    expect(lines[1]?.textContent).toBe('Checking the docs next.')
   })
 
   it('calls an agent quiet after five minutes without a step', () => {

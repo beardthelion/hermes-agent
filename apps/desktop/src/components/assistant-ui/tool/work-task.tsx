@@ -9,7 +9,6 @@ import {
   ScaffoldRow,
   WORK_STATUS_SUCCESS_CLASS
 } from '@/components/chat/scaffold-row'
-import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
 import type { Translations } from '@/i18n/types'
 import { ArrowUpRight } from '@/lib/icons'
@@ -113,32 +112,68 @@ function useQuietMs(heardAt: null | number): number {
   return quiet >= QUIET_AFTER_MS ? quiet : 0
 }
 
-/** What an opened row offers: an instruction or a stop while its agent works, and the agent's own chat. */
-function TaskActions({ openSession, task }: { openSession?: () => void; task: WorkTaskRowModel }): ReactNode {
-  const { t } = useI18n()
+/** A relayed step, `Tool("argument")`, as its two parts; anything else is a line of its own. */
+const STEP_LINE = /^([^"(]+)\("(.*)"\)$/s
+
+/** A step as its tool and, set apart, what it was given; any other text as it is. */
+function StepText({ text }: { text: string }): ReactNode {
+  const step = STEP_LINE.exec(text)
+
+  return step ? (
+    <>
+      {step[1]} <span className="work-task-log-arg">{step[2]}</span>
+    </>
+  ) : (
+    text
+  )
+}
+
+/** What a subagent did, oldest first: each step as its tool and what it was given. */
+function TaskLog({ durationSeconds, lines }: { durationSeconds?: number; lines: readonly string[] }): ReactNode {
+  return (
+    <ol className="work-task-log" data-slot="aui_work-task-activity">
+      {lines.map((line, index) => {
+        const step = STEP_LINE.exec(line)
+        const tail = index === lines.length - 1 && durationSeconds !== undefined
+
+        return (
+          <li className={step ? 'work-task-log-step' : 'work-task-log-note'} key={`${index}:${line}`}>
+            {step ? (
+              <>
+                <span className="work-task-log-tool">{step[1]}</span>
+                <span className="work-task-log-arg" title={step[2]}>
+                  {step[2]}
+                </span>
+              </>
+            ) : (
+              line
+            )}
+            {tail && <span className="work-task-log-time">{formatDurationSeconds(durationSeconds)}</span>}
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
+/** What an opened working row offers: an instruction or a stop. Its chat opens from the row's arrow. */
+function TaskActions({ task }: { task: WorkTaskRowModel }): ReactNode {
   const [draft, setDraft] = useState('')
   const runtimeId = useStore(useSessionView().$runtimeId)
   const controls = task.steerable && runtimeId
 
-  if (!controls && !openSession) {
+  if (!controls) {
     return null
   }
 
   return (
     <div className="work-task-actions" data-slot="aui_work-task-actions">
-      {controls && <SubagentControls sessionId={controls} setText={setDraft} subagentId={task.id} text={draft} />}
-      {openSession && (
-        <Button onClick={openSession} size="xs" type="button" variant="secondary">
-          {t.assistant.tool.delegateOpenChat}
-          <ArrowUpRight aria-hidden />
-        </Button>
-      )}
+      <SubagentControls sessionId={controls} setText={setDraft} subagentId={task.id} text={draft} />
     </div>
   )
 }
 
 interface HelperState {
-  /** When the last of them finished. */
   endedAt: number
   working: boolean
 }
@@ -216,7 +251,7 @@ export const WorkTaskRow = memo(function WorkTaskRow({
         style={task.helper ? ({ '--work-task-depth': task.helper.depth } as CSSProperties) : undefined}
       >
         <div className="work-task-name" title={task.goal}>
-          <ScaffoldRow onToggle={hasActivity || task.steerable || sessionId ? toggleOpen : undefined} open={open}>
+          <ScaffoldRow onToggle={hasActivity || task.steerable ? toggleOpen : undefined} open={open}>
             <span className={cn(SCAFFOLD_LABEL_CLASS, 'truncate')}>{task.goal}</span>
           </ScaffoldRow>
         </div>
@@ -239,7 +274,7 @@ export const WorkTaskRow = memo(function WorkTaskRow({
               data-status={task.status}
               title={detail}
             >
-              {detail}
+              <StepText text={detail} />
             </span>
           )}
           {!hasActivity && task.durationSeconds !== undefined && (
@@ -251,6 +286,7 @@ export const WorkTaskRow = memo(function WorkTaskRow({
               className="ms-auto inline-flex size-5 shrink-0 items-center justify-center rounded text-(--conversation-scaffold-meta) transition-colors hover:text-(--conversation-scaffold-text) focus-visible:text-(--conversation-scaffold-text) focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-(--ui-focus)"
               data-slot="aui_work-task-open"
               onClick={openSession}
+              title={t.assistant.tool.delegateOpenChat}
               type="button"
             >
               <ArrowUpRight aria-hidden className="size-3" />
@@ -258,20 +294,10 @@ export const WorkTaskRow = memo(function WorkTaskRow({
           )}
         </div>
       </div>
-      {open && <TaskActions openSession={sessionId ? openSession : undefined} task={task} />}
-      {open && hasActivity && (
-        <div className="grid min-w-0 gap-0.5" data-slot="aui_work-task-activity">
-          {task.activity.map((text, index) => (
-            <p
-              className={cn(SCAFFOLD_LABEL_CLASS, 'text-(--conversation-scaffold-meta)')}
-              key={`${task.id}:activity:${index}`}
-            >
-              {text}
-              {index === task.activity.length - 1 && task.durationSeconds !== undefined
-                ? ` · ${formatDurationSeconds(task.durationSeconds)}`
-                : ''}
-            </p>
-          ))}
+      {open && (hasActivity || task.steerable) && (
+        <div className="work-task-expanded" data-slot="aui_work-task-expanded">
+          {hasActivity && <TaskLog durationSeconds={task.durationSeconds} lines={task.activity} />}
+          <TaskActions task={task} />
         </div>
       )}
     </li>

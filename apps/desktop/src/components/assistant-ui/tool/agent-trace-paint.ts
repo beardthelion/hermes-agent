@@ -44,35 +44,18 @@ function paintPulse(ctx: CanvasRenderingContext2D, x: number, y: number, height:
 }
 
 function paintLine(ctx: CanvasRenderingContext2D, lane: TraceLane, startX: number, endX: number) {
-  const { failed, parentY, trace, y } = lane
-
-  const alpha = ctx.globalAlpha
+  const { parentY, y } = lane
 
   ctx.beginPath()
-  ctx.moveTo(Math.max(0, startX), y)
+  // Only join adjacent lanes. An expanded log or a sibling can sit between them.
+  if (parentY !== undefined && Math.abs(y - parentY) <= NEAR_PX && startX > END_ROOM) {
+    ctx.moveTo(startX - END_ROOM, parentY)
+    ctx.bezierCurveTo(startX - 3, parentY, startX - 11, y, startX, y)
+  } else {
+    ctx.moveTo(Math.max(0, startX), y)
+  }
   ctx.lineTo(Math.max(0, endX), y)
   ctx.stroke()
-
-  if (parentY === undefined) {
-    return
-  }
-
-  // A branch that reaches past its neighbour crosses the text in between: keep it under the words.
-  ctx.globalAlpha = y - parentY > NEAR_PX ? alpha * 0.4 : alpha
-  ctx.beginPath()
-
-  if (startX > END_ROOM) {
-    ctx.moveTo(startX - END_ROOM, parentY)
-    ctx.bezierCurveTo(startX - 2, parentY, startX - END_ROOM, y, startX, y)
-  }
-
-  if (trace.endedAt !== undefined && !failed && endX > 0) {
-    ctx.moveTo(endX, y)
-    ctx.bezierCurveTo(endX + 10, y, endX, parentY, endX + END_ROOM, parentY)
-  }
-
-  ctx.stroke()
-  ctx.globalAlpha = alpha
 }
 
 function paintEnd(ctx: CanvasRenderingContext2D, lane: TraceLane, endX: number, now: number, ink: TraceInk, still: boolean) {

@@ -107,7 +107,7 @@ function originalRows(args: unknown, result: unknown, toolCallId = ''): Delegate
 
 function fromSubagent(live: SettledSubagentOutcome, fallbackId: string, fallbackGoal: string): DelegateRow {
   return {
-    activity: live.stream.map(entry => entry.text).filter(Boolean),
+    activity: live.stream.filter(entry => !(entry.kind === 'thinking' && /^[^A-Za-z0-9]+\s\p{L}+(?:\.{3}|…)$/u.test(entry.text))).map(entry => entry.text).filter(Boolean),
     durationSeconds: live.durationSeconds,
     goal: live.goal || fallbackGoal,
     id: live.id || fallbackId,

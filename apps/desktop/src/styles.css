@@ -2549,23 +2549,67 @@ body.guest-pointer-lock :is(webview, iframe) {
   --disclosure-caret-rest: 0.55;
 }
 
-.work-task-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
+/* An opened row: what the subagent did, then a field to steer it. Indented to its name. */
+.work-task-expanded {
+  display: grid;
   gap: 0.5rem;
-  padding-block: 0.25rem 0.5rem;
+  margin-inline-start: calc(var(--work-task-depth, 0) * 0.75rem + 1.125rem);
+  padding-block: 0.125rem 0.625rem;
+}
+
+.work-task-log {
+  display: grid;
+  gap: 0.125rem;
+  min-width: 0;
+  font-size: var(--conversation-tool-font-size);
+  line-height: var(--conversation-line-height);
+}
+
+.work-task-log > li {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.work-task-log-tool {
+  flex: none;
+  color: var(--conversation-scaffold-text);
+}
+
+.work-task-log-arg {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--conversation-scaffold-meta);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.92em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.work-task-log-note {
+  color: var(--conversation-scaffold-meta);
+  font-style: italic;
+}
+
+.work-task-log-time {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--conversation-scaffold-meta);
+}
+
+.work-task-actions {
+  min-width: 0;
+  max-width: 34rem;
 }
 
 .work-task-actions > form {
-  flex: 1 1 18rem;
-  max-width: 34rem;
   padding-bottom: 0;
 }
 
-/* Level with the taller text field beside it. */
-.work-task-actions > form + button {
-  margin-top: 0.1875rem;
+.work-task-actions input {
+  height: 1.75rem;
+  font-size: var(--conversation-tool-font-size);
 }
 
 .work-task-lane {

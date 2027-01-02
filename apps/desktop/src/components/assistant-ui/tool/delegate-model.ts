@@ -202,9 +202,14 @@ export function traceOfChild(child: DelegateChild): AgentTrace | undefined {
   }
 }
 
+/** A subagent's "waiting for the model" notice (`(⊙_⊙) mulling...`), drawn for the terminal's spinner: no step. */
+const SPINNER_LINE = /^[^A-Za-z0-9]+\s\p{L}+(?:\.{3}|…)$/u
+
+const isSpinnerLine = (entry: DelegateChild['stream'][number]) => entry.kind === 'thinking' && SPINNER_LINE.test(entry.text)
+
 function fromSubagent(live: DelegateChild, fallbackId: string, fallbackGoal: string): DelegateRow {
   return {
-    activity: live.stream.map(entry => entry.text).filter(Boolean),
+    activity: live.stream.filter(entry => !isSpinnerLine(entry)).map(entry => entry.text).filter(Boolean),
     durationSeconds: live.durationSeconds,
     goal: live.goal || fallbackGoal,
     id: live.id || fallbackId,

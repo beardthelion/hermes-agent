@@ -268,7 +268,8 @@ describe('a settled delegation', () => {
     fireEvent.click(toggle)
     expect(await findByRole('button', { name: /Tomorrow's events/ })).toBeTruthy()
     fireEvent.click(await findByRole('button', { name: /Tomorrow's events/ }))
-    expect(container.textContent).toContain('Checked calendar connection · 56s')
+    expect(container.textContent).toContain('Checked calendar connection')
+    expect(container.querySelector('.work-task-log-time')?.textContent).toBe('56s')
     // The reply stays on screen through both opens.
     expect(container.textContent).toContain('Both done.')
     // The original delegate card never doubles the task list.

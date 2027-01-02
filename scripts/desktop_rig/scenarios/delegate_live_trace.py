@@ -262,7 +262,7 @@ def _after(leg):
     leg.hold(0.6)
     leg.shot("row-open")
     before = len(leg.cdp("Target.getTargets")["targetInfos"])
-    leg.record("open_chat_button", _row(leg, goal, "[...row.querySelectorAll('button')].find(b => b.innerText.trim() === 'Open chat')"))
+    leg.record("open_chat_button", _row(leg, goal, "row.querySelector('[data-slot=aui_work-task-open]')"))
     leg.hold(3)
     leg.record("windows_opened", len(leg.cdp("Target.getTargets")["targetInfos"]) - before)
     leg.cdp("Page.reload")
