@@ -5,8 +5,7 @@ Regression for #149593: ``audit_branches`` parsed the empty stdout of a failed
 so ``hermes worktree prune`` removed branches that still held unique commits. A
 failed ``git worktree list`` likewise emptied the checked-out set, so branches
 checked out in a worktree were reported ``delete``. Each failure is also named:
-the keep reason (and the prune output) carries git's exit code and error, and a
-skipped audit logs a warning.
+the keep reason (and the prune output) carries git's exit code and error.
 
 The real-git row breaks the range query the way the report did (a missing commit
 object). The timeout rows go through ``worktree_gc._git``'s own timeout translation
@@ -60,12 +59,12 @@ def _branch_with_unique_commit(repo, name):
     return sha
 
 
-def _time_out(monkeypatch, subcommand):
-    """Make ``worktree_gc._git`` report a timeout for one git subcommand, as it does for a real one."""
+def _time_out(monkeypatch, probe):
+    """Make ``worktree_gc._git`` report a timeout for the git call holding *probe*, as it does for a real one."""
     real_git = worktree_gc._git
 
     def git(args, cwd, timeout=15):
-        if args[0] == subcommand:
+        if probe in args:
             return subprocess.CompletedProcess(args=["git", *args], returncode=124, stdout="",
                                                stderr=f"timeout after {timeout}s")
         return real_git(args, cwd, timeout)
@@ -93,23 +92,16 @@ def test_unique_branch_survives_prune_when_its_range_query_fails(repo):
     assert [a for a in actions if a.startswith("kept branch feat/unique:") and "git rev-list exited" in a]
 
 
-def test_unique_branch_kept_when_the_range_query_times_out(repo, monkeypatch):
+@pytest.mark.parametrize("probe", ["rev-list", "worktree", "--merged"])
+def test_a_timed_out_probe_deletes_no_branch_it_would_have_vouched_for(repo, monkeypatch, probe):
     _branch_with_unique_commit(repo, "feat/slow")
-    _time_out(monkeypatch, "rev-list")
-
-    records = worktree_gc.audit_branches(str(repo))
-    record = next(r for r in records if r.name == "feat/slow")
-    assert record.verdict == "keep", record.reason
-    assert "timeout after" in record.reason
-
-
-def test_no_branch_is_deleted_when_the_worktree_listing_fails(repo, monkeypatch, caplog):
-    """A merged branch checked out in a worktree must not read as deletable just
-    because the listing that proves it is checked out could not run."""
+    _git(["branch", "merged-old"], repo)
     _git(["worktree", "add", str(repo / ".worktrees" / "busy"), "-b", "hermes/busy"], repo)
-    _time_out(monkeypatch, "worktree")
+    _time_out(monkeypatch, probe)
 
-    with caplog.at_level("WARNING", logger=worktree_gc.__name__):
-        records = worktree_gc.audit_branches(str(repo))
-    assert [r.name for r in records if r.verdict == "delete"] == []
-    assert "git worktree exited 124" in caplog.text
+    actions = worktree_gc.reclaim_branches(str(repo))
+
+    # The range query says nothing about a branch the merged set already vouched for.
+    gone = {"merged-old"} if probe == "rev-list" else set()
+    assert set(_local_branches(repo)) == {"main", "feat/slow", "hermes/busy", "merged-old"} - gone
+    assert [a for a in actions if a.startswith("kept ") and "timeout after" in a], actions

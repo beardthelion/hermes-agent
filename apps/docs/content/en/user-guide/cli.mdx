@@ -144,7 +144,8 @@ Safety guarantees (all modes, any age):
   checked-out branches, and `main`/`master`/`develop` are always kept. So is
   any branch git cannot vouch for: when a probe fails or times out (for example
   a missing object or a slow disk), the branch is kept rather than read as merged,
-  and `prune` prints `kept branch <name>: could not verify (...)` with git's error.
+  and `prune` prints `kept branch <name>: could not verify (...)` with git's error
+  (one line with a count when the failed probe covers every branch).
   The startup pass's worktree-less `hermes/hermes-*` / `pr-*` branches follow
   the same rule, and even a redundant one waits for its owner: it is deleted
   once the session that created it is archived (checked in that session's own

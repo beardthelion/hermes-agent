@@ -412,13 +412,17 @@ def audit_branches(repo_root: str) -> list[BranchRecord]:
     branches = _lines(result)
 
     wt = _git(["worktree", "list", "--porcelain"], cwd=repo_root, timeout=10)
-    if wt.returncode != 0:  # checked-out branches unknown: any delete verdict could name one
-        logger.warning("Branch audit of %s skipped: %s", repo_root, _probe_failure(wt))
-        return []
+    merged_probe = _git(["branch", "--merged", upstream, "--format=%(refname:short)"], cwd=repo_root, timeout=15)
+    # Either one failing leaves the checked-out or merged set unknown (or cut short): keep them all.
+    failed = next((probe for probe in (wt, merged_probe) if probe.returncode != 0), None)
+    if failed is not None:
+        reason = f"{_UNVERIFIED} ({_probe_failure(failed)})"
+        logger.warning("Branch audit of %s deletes nothing: %s", repo_root, reason)
+        return [BranchRecord(b, "keep", "protected" if b in _PROTECTED_BRANCHES else reason) for b in branches]
     active = {
         line.removeprefix("branch refs/heads/").strip()
         for line in wt.stdout.splitlines() if line.startswith("branch refs/heads/")}
-    merged = set(_lines(_git(["branch", "--merged", upstream, "--format=%(refname:short)"], cwd=repo_root, timeout=15)))
+    merged = set(_lines(merged_probe))
 
     def _classify_branch(branch: str) -> BranchRecord:
         if branch in _PROTECTED_BRANCHES or branch in active:
@@ -467,10 +471,11 @@ def reclaim_branches(
     if records is None:
         records = audit_branches(repo_root)
     actions: list[str] = []
+    unverified: dict[str, list[str]] = {}
     for record in records:
         if record.verdict != "delete":
             if record.reason.startswith(_UNVERIFIED):
-                actions.append(f"kept branch {record.name}: {record.reason}")
+                unverified.setdefault(record.reason, []).append(record.name)
             continue
         if dry_run:
             actions.append(f"would delete branch {record.name} ({record.reason})")
@@ -479,6 +484,9 @@ def reclaim_branches(
         actions.append(
             f"deleted branch {record.name}" if result.returncode == 0
             else f"failed to delete {record.name}: {result.stderr.strip()}")
+    for reason, names in unverified.items():  # one failed repo-wide probe is one line, not one per branch
+        what = f"branch {names[0]}" if len(names) == 1 else f"{len(names)} branches"
+        actions.append(f"kept {what}: {reason}")
     return actions
 
 
