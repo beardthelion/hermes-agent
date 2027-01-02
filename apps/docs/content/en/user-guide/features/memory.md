@@ -245,9 +245,10 @@ If only built-in memory is selected, the message also suggests
 the system prompt. If an external provider is configured, the message names it as
 an option when its tools are available in the session.
 
-The agent can save at most 8 memory changes in one turn, and a batch counts as one. Further changes in that
-turn are refused and what is already saved stays as it is, so a model that keeps "tidying" cannot work its way
-through your entries. Changes you approve yourself are not limited.
+The agent can remove or rewrite saved entries at most 8 times in one turn, and a batch counts as one. Further
+removals and rewrites in that turn are refused and what is saved stays as it is, so a model that keeps "tidying"
+cannot work its way through your entries. Adding new facts is not limited, and neither are changes you approve
+later from the pending list.
 
 **Best practice:** When memory is above 80% capacity (visible in the system prompt header), consolidate entries before adding new ones. For example, merge three separate "project uses X" entries into one comprehensive project description entry.
 

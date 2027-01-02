@@ -799,7 +799,7 @@ _PER_TURN_RESET_STATE: tuple[tuple[str, Any], ...] = (
     # Answer text no display showed (``_retire_unshown_answer``): an interrupted turn leaves its own behind.
     ("_unshown_answer_parts", None), ("_dropped_answer", None),
     ("_mute_post_response", False), ("_unicode_sanitization_passes", 0),
-    ("_tool_guardrail_halt_decision", None), ("_memory_writes_this_turn", 0),
+    ("_tool_guardrail_halt_decision", None), ("_memory_rewrites_this_turn", 0),
     ("_harness_metrics_turn", None),
     ("_iteration_budget_warning_injected", False),
     ("_run_budget_wrapup_injected", False), ("_verification_stop_nudges", 0),

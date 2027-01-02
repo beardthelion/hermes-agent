@@ -1,4 +1,4 @@
-"""One turn may change saved memory only so many times, however valid each change is (#81120)."""
+"""One turn may remove or rewrite saved memory only so many times, however valid each change is (#81120)."""
 
 import json
 import os
@@ -26,7 +26,7 @@ def _saved():
 def test_a_runaway_of_valid_changes_is_bounded_and_the_turn_still_answers():
     from run_agent import AIAgent
 
-    cap = getattr(mt, "MAX_WRITES_PER_TURN", 8)
+    cap = getattr(mt, "MAX_REWRITES_PER_TURN", 8)
     home = Path(os.environ["HERMES_HOME"])
     (home / "memories").mkdir(parents=True, exist_ok=True)
     (home / "memories" / "MEMORY.md").write_text(mt.ENTRY_DELIMITER.join(FACTS), encoding="utf-8")
@@ -51,12 +51,14 @@ def test_the_cap_is_the_agents_own_not_the_shared_stores(tmp_path, monkeypatch):
     store = mt.MemoryStore()
     chat, review = (SimpleNamespace(_memory_store=store, _memory_manager=None) for _ in range(2))
 
-    def add(agent, text):
-        args = {"target": "memory", "operations": [{"action": "add", "content": text}]}
-        return json.loads(INLINE_TOOL_EXECUTORS["memory"](agent, args, InlineToolContext("t", "c")))
+    def send(agent, **op):
+        args = {"target": "memory", "operations": [op]}
+        return json.loads(INLINE_TOOL_EXECUTORS["memory"](agent, args, InlineToolContext("t", "c")))["success"]
 
-    results = [add(chat, f"note {i}") for i in range(12)]
-    assert results[0]["success"] and not results[-1]["success"], results[-1]
-    assert add(review, "learned from the chat")["success"]
+    assert all(send(chat, action="add", content=f"note number {i:02}") for i in range(20))  # no fact is turned away
+    removed = [send(chat, action="remove", old_text=f"note number {i:02}") for i in range(12)]
+    assert removed[0] and not removed[-1]
+    assert send(chat, action="add", content="asked for after the limit")
+    assert send(review, action="remove", old_text="note number 19")
     for i in range(12):
         assert mt.apply_memory_pending({"action": "add", "target": "memory", "content": f"approved {i}"}, store)["success"]

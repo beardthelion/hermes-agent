@@ -226,34 +226,42 @@ def _background_delete_gate(store, action, operations, target="memory", content=
             "batch); 'add' is still available.", success=False)
 
 
-# Saved changes one turn may make (a batch is one). Real turns make one or two; without a cap a model that kept
-# "tidying" with distinct, individually valid calls rewrote and removed unrelated facts until stopped (#81120).
-MAX_WRITES_PER_TURN = 8
+# Saved changes that take text out (remove, patch) one turn may make; a batch is one. Real turns make one or two;
+# without a cap a model that kept "tidying" with distinct, individually valid calls rewrote and removed unrelated
+# facts until stopped (#81120). Adding a fact costs no other fact, so it is never counted or refused.
+MAX_REWRITES_PER_TURN = 8
 
 
-def _write_cap_refusal(writes: int) -> str:
+def takes_text_out(action, operations) -> bool:
+    """Whether a memory call removes or rewrites saved entries."""
+    actions = [op.get("action") for op in operations if isinstance(op, dict)] if isinstance(operations, list) else []
+    return bool({"remove", "patch"} & {str(a) for a in (*actions, action)})
+
+
+def _rewrite_cap_refusal(rewrites: int) -> str:
     # Marked as a refusal, not a failed call: eight of those end an unattended turn before its reply is written.
     FAILURE_CLASS.set("retry_cap")
     return json.dumps({"success": False, "done": True, GUARDRAIL_REFUSAL_KEY: True, "error": (
-        f"Memory was already changed {writes} times this turn, which is the limit for one turn, so nothing was "
-        "changed. Every earlier change is saved. Stop making memory calls and continue with your reply to the user; "
-        "anything still worth saving can go into a later turn as one batch.")}, ensure_ascii=False)
+        f"Saved memory was already rewritten {rewrites} times this turn, which is the limit for one turn, so nothing "
+        "was changed. Every earlier change is saved, and adding new facts still works. Stop removing and patching, and "
+        "continue with your reply. If the user asked for this change, tell them it was not made; a later turn can make "
+        "it as one batch.")}, ensure_ascii=False)
 
 
 def memory_tool(action: str | None = None, target: str = "memory", content: str | None = None, old_text: str | None = None,
                 new_text: str | None = None, operations: Optional[list[dict[str, Any]]] = None,
                 store: Optional[MemoryStore] = None, seen: Optional[dict[str, list[str]]] = None,
-                writes: int = 0) -> str:
+                rewrites: int = 0) -> str:
     """Tool entry point; returns a JSON string. Single op (action + content/old_text)
     or batch (``operations``, atomic against the final budget). ``new_text``
     aliases ``content``. ``seen``: per target, the entries a background review was shown.
-    ``writes``: changes the calling agent already saved this turn."""
+    ``rewrites``: changes that took text out which the calling agent already saved this turn."""
     if store is None:
         return tool_error("Memory is not available. It may be disabled in config or this environment.", success=False)
     token = FAILURE_CLASS.set("other")
     try:
-        if writes >= MAX_WRITES_PER_TURN:
-            outcome, result = "rejected", _write_cap_refusal(writes)
+        if rewrites >= MAX_REWRITES_PER_TURN and takes_text_out(action, operations):
+            outcome, result = "rejected", _rewrite_cap_refusal(rewrites)
         else:
             outcome, result = _memory_tool(action, target, content, old_text, new_text, operations, store, seen)
         failure_class = "none" if outcome == "success" else FAILURE_CLASS.get()

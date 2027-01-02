@@ -236,6 +236,7 @@ def _review_seen_memory(agent, ctx: InlineToolContext) -> Optional[dict[str, lis
 
 
 def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
+    from tools.memory_tool import takes_text_out
     from tools.memory_tool_store import (
         consume_last_committed_scope_version,
         mask_memory_reply,
@@ -245,18 +246,18 @@ def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
     reset_last_committed_scope_version()
     # Counted on the agent, not the store: a background review shares its parent's store but not its turn, and a
     # user approving staged changes uses the store too.
-    writes = getattr(agent, "_memory_writes_this_turn", 0)
+    rewrites = getattr(agent, "_memory_rewrites_this_turn", 0)
     result = _call_tool(
         "tools.memory_tool", "memory_tool", args,
         (
             ("action", "action"), ("target", "target"), ("content", "content"),
             ("old_text", "old_text"), ("new_text", "new_text"), ("operations", "operations"),
         ),
-        store=agent._memory_store, seen=_review_seen_memory(agent, ctx), writes=writes,
+        store=agent._memory_store, seen=_review_seen_memory(agent, ctx), rewrites=rewrites,
     )
     saved = json.loads(result)
-    if saved.get("success") and not saved.get("staged"):
-        agent._memory_writes_this_turn = writes + 1
+    if saved.get("success") and not saved.get("staged") and takes_text_out(args.get("action"), args.get("operations")):
+        agent._memory_rewrites_this_turn = rewrites + 1
     captured_version = consume_last_committed_scope_version()
     # Mirror built-in memory writes to external providers; gating lives in
     # MemoryManager.notify_memory_tool_write.
