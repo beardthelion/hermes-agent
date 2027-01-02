@@ -501,9 +501,14 @@ def _apply_usage(rows: list[dict], *, context: Optional[ConfigContext] = None) -
             continue
         # Only the per-entry workers know which account they read. A second provider-wide
         # fetch would duplicate the selected account and bypass its own cooldown.
+        first = len(entry_requests)
         accounts = _pool_usage_accounts(slug, _wire_windows, _account_resets_at, entry_requests)
         if accounts is not None:
             row["usage"] = {"accounts": accounts}
+            # A benched account reads `limited` before its usage arrives, so say a reading is still coming.
+            if any(snapshot_is_stale(cached_account_usage(
+                    slug, identity_id=r["identity_id"], base_url=r["base_url"])) for r in entry_requests[first:]):
+                row["usage_pending"] = True
     refresh_account_usage_async(wanted)
     refresh_account_usage_entries_async(entry_requests)
 
@@ -546,7 +551,7 @@ def _pool_usage_accounts(slug: str, wire_windows, account_resets_at,
             entries = anthropic_usage_rows()
             active_token = anthropic_usage_token(entries)
         else:
-            entries = list(load_pool(slug).entries())
+            entries = load_pool(slug).candidates()
             active_token = None
     except Exception:  # an unreadable pool must not fail the whole catalog
         logging.getLogger(__name__).debug("Pool usage read failed for %s", slug, exc_info=True)
