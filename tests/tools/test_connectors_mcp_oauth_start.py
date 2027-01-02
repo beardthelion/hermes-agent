@@ -166,12 +166,42 @@ def test_a_failed_worker_start_does_not_wedge_the_server_slot(monkeypatch):
     assert mcp_oauth_sessions._sessions == {}
 
 
+def test_a_completed_predecessor_is_not_restored_on_failed_start(monkeypatch):
+    """A predecessor that finishes while register_flow/start is in progress has
+    skipped removing itself from _ACTIVE (the replacement owned the slot), so a
+    failed replacement must drop the slot instead of reinstalling a dead flow
+    that would wedge retries."""
+    older = _seed_older()
+    httpd = _FakeHttpd()
+
+    monkeypatch.setattr(
+        mcp_oauth, "choose_callback_receiver", lambda flow, cfg, uri, public_base=None: httpd
+    )
+
+    def register(flow, httpd=None):
+        # The older worker's cleanup ran while the replacement owned _ACTIVE.
+        older.mark_worker_done()
+        raise RuntimeError("session table exploded")
+
+    monkeypatch.setattr(mcp_oauth_sessions, "register_flow", register)
+
+    with pytest.raises(RuntimeError, match="session table exploded"):
+        mcp_oauth.start("srv", cfg=_cfg(), url_timeout=5)
+
+    assert older.worker_done
+    assert (_home(), "srv") not in mcp_oauth._ACTIVE
+    assert mcp_oauth_sessions._sessions == {}
+    assert httpd.shutdown_calls == 1
+    assert httpd.server_close_calls == 1
+
+
 def test_a_successful_replacement_still_owns_the_active_slot(monkeypatch):
     """Once the new worker is running it owns the slot and the older attempt is
     canceled."""
     older = _seed_older()
     httpd = _FakeHttpd()
     release = threading.Event()
+    cleaned_up = threading.Event()
 
     monkeypatch.setattr(
         mcp_oauth, "choose_callback_receiver", lambda flow, cfg, uri, public_base=None: httpd
@@ -192,6 +222,9 @@ def test_a_successful_replacement_still_owns_the_active_slot(monkeypatch):
                     mcp_oauth._ACTIVE.pop((hermes_home, server_name), None)
             if on_done is not None:
                 on_done()
+            # _worker_done is set before cleanup; signal only once _ACTIVE and the
+            # listener are released so the assertions below cannot race the worker.
+            cleaned_up.set()
 
     monkeypatch.setattr(mcp_oauth, "run_worker", worker)
 
@@ -203,7 +236,7 @@ def test_a_successful_replacement_still_owns_the_active_slot(monkeypatch):
         assert older.cancelled
     finally:
         release.set()
-    attempt.flow._worker_done.wait(5)
+    assert cleaned_up.wait(5)
     assert (_home(), "srv") not in mcp_oauth._ACTIVE
     # finish_flow keeps the outcome record but releases the listener.
     assert httpd.shutdown_calls == 1 and httpd.server_close_calls == 1
@@ -227,8 +260,11 @@ def test_e2e_a_failed_authorize_retry_keeps_the_first_attempt_alive(monkeypatch)
 
     first_httpd = _FakeHttpd()
     release = threading.Event()
+    cleanup_events = {}
 
     def worker(hermes_home, server_name, cfg, reconnect_live, *, flow, on_done=None, **_kw):
+        cleaned_up = threading.Event()
+        cleanup_events[flow.flow_id] = cleaned_up
         try:
             asyncio.run(
                 flow.publish_authorization_url("https://as.example.com/authorize?state=a")
@@ -241,6 +277,8 @@ def test_e2e_a_failed_authorize_retry_keeps_the_first_attempt_alive(monkeypatch)
                     mcp_oauth._ACTIVE.pop((hermes_home, server_name), None)
             if on_done is not None:
                 on_done()
+            # _worker_done is set before cleanup; signal only once _ACTIVE is released.
+            cleaned_up.set()
 
     monkeypatch.setattr(mcp_oauth, "run_worker", worker)
     monkeypatch.setattr(
@@ -286,8 +324,8 @@ def test_e2e_a_failed_authorize_retry_keeps_the_first_attempt_alive(monkeypatch)
     assert first.cancelled
 
     release.set()
-    first._worker_done.wait(5)
-    third._worker_done.wait(5)
+    assert cleanup_events[first.flow_id].wait(5)
+    assert cleanup_events[third.flow_id].wait(5)
     assert (_home(), "srv") not in mcp_oauth._ACTIVE
 
 

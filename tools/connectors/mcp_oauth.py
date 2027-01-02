@@ -451,7 +451,10 @@ def start(
         # attempt just registered so it stops counting as an active flow.
         with _COMMIT_GUARD:
             if _ACTIVE.get((hermes_home, server_name)) is flow:
-                if older is None:
+                # The older worker's cleanup only removes _ACTIVE while it still owns
+                # the slot, so a predecessor that finished during registration/start
+                # has skipped removal and must not be reinstalled as a dead owner.
+                if older is None or older.worker_done:
                     _ACTIVE.pop((hermes_home, server_name), None)
                 else:
                     _ACTIVE[(hermes_home, server_name)] = older
