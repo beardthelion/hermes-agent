@@ -72,7 +72,7 @@ hermes plugins disable disk-cleanup
 
 | Hook | 行为 |
 |---|---|
-| `post_tool_call` | 当 `write_file` / `terminal` / `patch` 在 `HERMES_HOME` 或 `/tmp/hermes-*` 内创建匹配 `test_*`、`tmp_*` 或 `*.test.*` 的文件时，静默追踪为 `test` / `temp` / `cron-output`。 |
+| `post_tool_call` | 当 `write_file` / `terminal` / `patch` 直接在 `HERMES_HOME`（不含子文件夹）或 `/tmp/hermes-*` 下创建匹配 `test_*`、`tmp_*` 或 `*.test.*` 的文件，或在 `cache/`、`cron/output/` 下创建任意文件时，静默追踪为 `test` / `temp` / `cron-output`。 |
 | `on_session_end` | 如果本轮中有任何测试文件被自动追踪，则执行安全的 `quick` 清理并记录一行摘要。否则保持静默。 |
 
 **删除规则：**
@@ -82,7 +82,7 @@ hermes plugins disable disk-cleanup
 | `test` | 每次会话结束 | 从不 |
 | `temp` | 追踪后超过 7 天 | 从不 |
 | `cron-output` | 追踪后超过 14 天 | 从不 |
-| HERMES_HOME 下的空目录 | 始终 | 从不 |
+| Hermes 自建的空目录（`pairing/`、`platforms/`、旧媒体缓存） | 始终 | 从不 |
 | `research` | 超过 30 天，且超出最新 10 个 | 始终（仅 deep 模式） |
 | `chrome-profile` | 追踪后超过 14 天 | 始终（仅 deep 模式） |
 | 超过 500 MB 的文件 | 从不自动删除 | 始终（仅 deep 模式） |
@@ -106,7 +106,7 @@ hermes plugins disable disk-cleanup
 | `tracked.json.bak` | 上述文件的原子写入备份 |
 | `cleanup.log` | 每次追踪 / 跳过 / 拒绝 / 删除操作的仅追加审计日志 |
 
-**安全性** — 清理操作仅涉及 `HERMES_HOME` 或 `/tmp/hermes-*` 下的路径。Windows 挂载点（`/mnt/c/...`）会被拒绝。已知的顶级状态目录（`logs/`、`memories/`、`sessions/`、`cron/`、`cache/`、`skills/`、`plugins/`、`disk-cleanup/` 本身）即使为空也不会被删除——全新安装不会在第一次会话结束时被清空。
+**安全性** — 清理操作仅涉及 `HERMES_HOME` 或 `/tmp/hermes-*` 下的路径。Windows 挂载点（`/mnt/c/...`）会被拒绝。已知的顶级状态目录（`logs/`、`memories/`、`sessions/`、`cron/`、`cache/`、`skills/`、`plugins/`、`disk-cleanup/` 本身）即使为空也不会被删除——全新安装不会在第一次会话结束时被清空。你自己的文件夹不会被自动追踪或清扫：`HERMES_HOME` 任意子文件夹（`scripts/`、`projects/`、`workbenches/` 或你新建的文件夹）中的 `test_*`/`tmp_*` 文件和空文件夹都会保留。agent 直接在 `HERMES_HOME` 下创建的 `test_*`/`tmp_*` 文件视为临时文件，会在会话结束时删除，需要保留的文件请放入文件夹。旧版本留下的追踪记录在删除或预览前会按同样的规则重新检查。用 `/disk-cleanup track <path> test` 手动添加的文件，即使在你自己的文件夹中也仍可能被删除。
 
 **启用：** `hermes plugins enable disk-cleanup`（或在 `hermes plugins` 中勾选复选框）。
 

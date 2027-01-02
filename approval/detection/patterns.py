@@ -17,7 +17,9 @@ from agent.file_safety import SHELL_RC_FILES
 from approval.detection import parser_budget as _parser_budget
 from approval.detection.parser_budget import _scan_backtick_end, _scan_dollar_paren_end, _scan_shell
 from approval.detection.ansi_c import _is_shell_comment_start, expand_ansi_c_quotes, escape_bytes_as_text
+from approval.detection.git_discard import with_git_discard
 from approval.detection.git_options import _GIT, _GIT_PUSH, _GIT_PUSH_ARGS, _join_escaped_word_chars
+from approval.detection.crontab import CRONTAB_REMOVAL_DESCRIPTION, CrontabRemovalMatcher
 from approval.detection.config_set import _HERMES_CONFIG_SET_APPROVAL_POLICY
 from approval.detection.env_split import _env_split_payload
 from approval.detection.fetch_exec import (
@@ -26,16 +28,22 @@ from approval.detection.fetch_exec import (
     DownloadThenRunMatcher,
     heredoc_scan_sources,
 )
+from approval.detection.find_exec import FIND_EXEC_RM_DESCRIPTION, find_exec_rm_findings
 from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_grep_pattern_spans  # re-exported
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
-from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
+from approval.detection.home_fold import (
+    RM_ROOT_COLLAPSE, _rewrite_resolved_hermes_home, _rewrite_resolved_user_home, fold_home_for_refusal,
+)
+from approval.detection.mongodb import MONGODB_DROP_DESCRIPTION, MONGODB_DROP_PATTERN, split_mongodb_drop
 from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
+from approval.detection.raw_disk import (
+    DISK_WIPE_DESCRIPTIONS, FORMAT_DESCRIPTION, WIPE_DESCRIPTION, disk_copy_findings, text_rule_wipe, tool_wipes)
 from approval.detection.shell_tokens import _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
 from approval.detection.powershell_options import _PS_ENCODED_COMMAND_SWITCH
 from approval.detection.quoted_args import unquoted_word_variant
-from approval.detection.quoted_newlines import _mask_quoted_newlines, with_plain_redirects
+from approval.detection.quoted_newlines import _mask_quoted_newlines, _mask_quoted_prose, with_plain_redirects
 from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATION_SELECTOR_RE
 from approval.detection.wmic import WmicShadowDeleteMatcher
 from approval.detection.remote_power import SshRemotePowerMatcher
@@ -132,9 +140,9 @@ _OUTPUT_OPTION_WRITE_DESCRIPTION = "overwrite sensitive file via a tool's output
 # Commands that NEVER run via the agent, regardless of --yolo, approvals.mode=off, or cron approve
 # mode — a floor below yolo. Applies only to environments that can damage the host (local, ssh,
 # container-host cron); containerized backends already bypass the dangerous-command layer.
-# Deliberately tiny: only things with no recovery path (root wipe, raw block device writes,
-# shutdown, DoS). Recoverable operations (git reset --hard, chmod -R 777, curl|sh) stay in
-# DANGEROUS_PATTERNS.
+# Deliberately tiny: only things with no recovery path (root wipe, shutdown, DoS). Formatting or overwriting
+# a disk has none either, but is a normal job on a spare one: see DISK_WIPE_PATTERNS. Recoverable operations
+# (git reset --hard, chmod -R 777, curl|sh) stay in DANGEROUS_PATTERNS.
 
 # Start-of-command position: start of string, newline, subshell opener ($( or backtick), optionally consuming
 # sudo/env/exec/nohup/setsid/time wrappers. Keeps shutdown/reboot rules from firing on "echo reboot" / "grep
@@ -172,13 +180,8 @@ _POWER_CMDPOS = _COMMAND_START + rf'(?!{_SUDO_LIST})' + _COMMAND_PREFIX
 # quote pair (`rm -rf "/"`, `rm -rf "$HOME"`) OR bare with a terminator (whitespace, end, or
 # `) ` ; | &` so `$(rm -rf /)` is caught). A bare-token-only anchor lets quoted spellings slip past the floor.
 # A quoted path must end its shell word too, past root-collapse components (`"C:/"./`, `"$HOME"/*`):
-# `"$HOME"/build` and `"C:/"Users/me/build` name a subdirectory, not the protected root. The components
-# may be quoted too (`"$HOME"'/'`, `"/"'./'"/"*`), but a quoted `*` is a literal name, not a glob.
-# Every repeat is possessive: each piece ends at `/` or a quote, so the scan stays linear. Bare dots may
-# also end at a quote whose segment starts the slash (`"/"..'/'` is `/../`), never one that adds dots (`...`).
-_RM_COLLAPSE_SEG = r'(?:(?:\.\.?)?/)*+(?:\.\.?)?'
-_RM_ROOT_COLLAPSE_TAIL = (rf'(?:(?:\.\.?)?/|\.\.?(?=["\']/)|"{_RM_COLLAPSE_SEG}"|\'{_RM_COLLAPSE_SEG}\')*+'
-                          r'(?:\.\.?)?\**+(?=\s|$|[)`;|&])')
+# `"$HOME"/build` and `"C:/"Users/me/build` name a subdirectory, not the protected root.
+_RM_ROOT_COLLAPSE_TAIL = RM_ROOT_COLLAPSE + r'(?=\s|$|[)`;|&])'
 
 
 def _hardline_rm_path(path_alt: str, tail: str = r'(?:\s|$|[)`;|&])') -> str:
@@ -187,7 +190,8 @@ def _hardline_rm_path(path_alt: str, tail: str = r'(?:\s|$|[)`;|&])') -> str:
 
 # Protected system roots whose recursive deletion has no recovery path.
 # A trailing slash names the same dir (`/etc/`, dequoted `"/etc"/`); `.`/`..` before the glob climb (`/etc/../*` is `/*`).
-_HARDLINE_SYSTEM_DIRS = r'(?:/home|/root|/etc|/usr|/var|/bin|/sbin|/boot|/lib)(?:/++(?:\.\.?+/++)*+\*?)?+'
+_HARDLINE_DIR_END = r'(?:/++(?:\.\.?+/++)*+\*?)?+'
+_HARDLINE_SYSTEM_DIRS = r'(?:/home|/root|/etc|/usr|/var|/bin|/sbin|/boot|/lib)' + _HARDLINE_DIR_END
 # A quoted root glued to a system dir name is one shell word: `rm -rf "/"etc` deletes /etc, and so do
 # `"/""etc"` / `"/"e"tc"` (quotes in the name are removed). One closing quote: the tail owns `""` pairs (a run was quadratic).
 _QUOTED_ROOT_SYSTEM_DIR = (r'["\']/+["\']["\']*(?:' + '|'.join(r'["\']*'.join(name) for name in (
@@ -219,24 +223,11 @@ HARDLINE_PATTERNS = [
      "recursive delete of drive root"),
     (_RM_FLAG_PREFIX + '(?:' + _hardline_rm_path(_HARDLINE_SYSTEM_DIRS) + '|' + _QUOTED_ROOT_SYSTEM_DIR + ')',
      "recursive delete of system directory"),
-    (_RM_FLAG_PREFIX + _hardline_rm_path(r'(?:~|\$\{?HOME\}?)(?:/?|/\*)?'), "recursive delete of home directory"),
-    # Command-name rules (mkfs, dd, kill, shutdown...) are _CMDPOS-anchored so quoted prose
-    # (`echo "does this use mkfs?"`) cannot trip the floor.
-    # See #93392.
-    (_CMDPOS + r'mkfs(\.[a-z0-9]+)?\b', "format filesystem (mkfs)"),
-    # `dd` is a command-name token, so anchor it to command position like mkfs/rm/shutdown (#93392): quoted
-    # prose such as `git commit -m "never dd of=/dev/sda"` is an argument, not a command. The argument tail
-    # ([^\n]*of=/dev/...) is kept so flag order doesn't matter.
-    (_CMDPOS + r'dd\b[^\n]*\bof=/dev/(sd|nvme|hd|mmcblk|vd|xvd)[a-z0-9]*', "dd to raw block device"),
-    # Positionless rules (no command-name token: `>` sits mid-command, the fork bomb is a function
-    # definition) are matched against a QUOTE-MASKED variant (_QUOTE_MASKED_HARDLINE_DESCRIPTIONS /
-    # _mask_quoted_prose) so quoted prose cannot trip them; sh -c / bash -c / eval payloads still scan raw.
-    # The redirect rule has no command-name token to anchor (`>` appears mid-command: `cat f > /dev/sda`),
-    # so command-position anchoring is the wrong tool. It is instead matched against a QUOTE-MASKED variant
-    # of the command (see _QUOTE_MASKED_HARDLINE / _mask_quoted_strings) so quoted prose (`echo "cat f >
-    # /dev/sda"`) cannot trip it, while shell-carrying wrappers (sh -c / bash -c / eval) still surface their
-    # payload as a raw detection variant — quoting is not a bypass (#93392).
-    (r'>\s*/dev/(sd|nvme|hd|mmcblk|vd|xvd)[a-z0-9]*\b', "redirect to raw block device"),
+    (_RM_FLAG_PREFIX + _hardline_rm_path(r'(?:~|\$\{?HOME\}?)' + _HARDLINE_DIR_END), "recursive delete of home directory"),
+    # Command-name rules (kill, shutdown...) are _CMDPOS-anchored so quoted prose cannot trip the floor (#93392).
+    # Positionless rules (no command-name token: the fork bomb is a function definition, the disk redirect's `>`
+    # sits mid-command) are matched against a QUOTE-MASKED variant (_QUOTE_MASKED_HARDLINE_DESCRIPTIONS /
+    # _mask_quoted_prose) for the same reason; sh -c / bash -c / eval payloads still scan raw.
     (r':\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:', "fork bomb"),
     # Kill every process on the system — anchor the command-name token so `echo "kill -1 sends SIGHUP to
     # everything"` doesn't trip (#93392).
@@ -252,9 +243,17 @@ HARDLINE_PATTERNS = [
 # (re._cache can be evicted by unrelated regex work).
 _RE_FLAGS = re.IGNORECASE | re.DOTALL
 # Positionless hardline rules matched against quote-masked variants (see above).
-_QUOTE_MASKED_HARDLINE_DESCRIPTIONS = frozenset({"redirect to raw block device", "fork bomb"})
+_QUOTE_MASKED_HARDLINE_DESCRIPTIONS = frozenset({"fork bomb"})
 HARDLINE_PATTERNS_COMPILED = [
     (re.compile(p, _RE_FLAGS), d, d in _QUOTE_MASKED_HARDLINE_DESCRIPTIONS) for p, d in HARDLINE_PATTERNS
+]
+# Formatting or overwriting a disk: read by the hardline scan, in the same (rule, description, quote-masked) shape,
+# but a person may approve one run (:func:`disk_wipe`). A hardline rule matching the same command still refuses it.
+# The dd tail ([^\n]*of=/dev/...) is kept so flag order doesn't matter.
+DISK_WIPE_PATTERNS = [
+    (re.compile(_CMDPOS + r'mkfs(\.[a-z0-9]+)?\b', _RE_FLAGS), FORMAT_DESCRIPTION, False),
+    (re.compile(_CMDPOS + r'dd\b[^\n]*\bof=/dev/(sd|nvme|hd|mmcblk|vd|xvd)[a-z0-9]*', _RE_FLAGS), WIPE_DESCRIPTION, False),
+    (re.compile(r'>\s*/dev/(sd|nvme|hd|mmcblk|vd|xvd)[a-z0-9]*\b', _RE_FLAGS), WIPE_DESCRIPTION, True),
 ]
 _WHATIF_STRICT = windows_whatif_strict_patterns(_CMDPOS)
 _HARDLINE_PATTERNS_NO_WHATIF = [
@@ -370,22 +369,6 @@ def _contains_shell_carrier(command: str) -> bool:
     )
 
 
-def _mask_quoted_prose(command: str) -> str:
-    """Blank out quoted string CONTENT for positionless hardline matching (detection-only).
-    Quote characters stay; inside double quotes `$(...)` and backtick spans are kept RAW because
-    the shell really executes them. An unclosed quote masks to end-of-string, which cannot hide a
-    runnable command (the shell would not run it either).
-
-    Detection-only rewrite used by the quote-masked hardline rules (redirect-to-block-device, fork bomb):
-    text inside single or double quotes is data the shell passes as an argument, so `echo "cat f >
-    /dev/sda"` must not trip the unconditional floor (#93392). Unquoted text is untouched.
-    """
-    return "".join(
-        command[i:j] if quote is None or kind in ("quote", "subst") else " " * (j - i)
-        for kind, i, j, quote in _scan_shell(command, subst="q", naive_backtick=True)
-    )
-
-
 def _check_sudo_stdin_guard(command: str) -> tuple:
     """Detect sudo reading a password from stdin without SUDO_PASSWORD configured -> (is_blocked,
     description); see :mod:`approval.detection.sudo_stdin`."""
@@ -399,17 +382,34 @@ def detect_hardline_command(command: str) -> tuple:
     and real-nesting limits refuse. A scan that runs out of its step budget refuses only when the
     linear :func:`_hardline_fallback` matches a rule; otherwise it returns (False, None) and
     :func:`detect_dangerous_command` reports it as a finding only a human may approve, once."""
+    return _scan_hardline(command)[0]
+
+
+def _scan_hardline(command: str) -> tuple[tuple, _parser_budget.DiskWipes]:
+    """(hardline verdict, the disk wipes the same scan found); recorded for the gates that follow."""
     complete = True
+    wipes: list = []
     try:
         with _parser_budget.parser_budget(command):
-            verdict = _detect_hardline_command(command)
+            verdict = _detect_hardline_command(command, wipes)
     except RecursionError:
         verdict = (True, _PARSER_LIMIT_DESCRIPTION)
     except _parser_budget.ParserBudgetExceeded:
-        fallback = _hardline_fallback(command)
+        fallback = _hardline_fallback(command, wipes)
         verdict, complete = ((True, fallback + _FALLBACK_MATCH_SUFFIX) if fallback else (False, None)), False
-    _parser_budget.record_scan(command, complete)
-    return verdict
+    found = tuple(dict.fromkeys((*tool_wipes(command), *wipes)))
+    _parser_budget.record_scan(command, complete, found)
+    return verdict, found
+
+
+def disk_wipe(command: str) -> tuple[str, str] | None:
+    """``(approval key, disks)`` when *command* erases, formats or overwrites a disk on this machine: a person
+    answers for each run."""
+    recorded = _parser_budget.recorded_wipes(command)
+    wipes = _scan_hardline(command)[1] if recorded is None else recorded
+    if not wipes:
+        return None
+    return wipes[0][0], ", ".join(dict.fromkeys(disk for _, disks in wipes for disk in disks))
 
 
 # Where a command may start, for the fallback below: separators, grouping, substitution openers,
@@ -421,8 +421,9 @@ _FALLBACK_UNQUOTED_START_RE = re.compile(
     r"\$\(|[;&|()`\n]|(?<!\$)\{|\}|(?<![\w./-])(?:if|then|else|elif|do|while|until|!)(?=\s)")
 
 
-def _hardline_fallback(command: str) -> str | None:
-    """The hardline rule a budget-tripped command may hold, from a linear over-approximation.
+def _hardline_fallback(command: str, wipes: list | None = None) -> str | None:
+    """The hardline rule a budget-tripped command may hold, from a linear over-approximation. Disk wipes it may
+    hold are added to *wipes*.
 
     The full scan finds command positions with a quote-aware walk; when it runs out of budget, a
     verb it never reached (`true; reboot`, `(reboot)`, `sudo reboot`, `bash -c 'rm -rf /'` after a
@@ -432,7 +433,7 @@ def _hardline_fallback(command: str) -> str | None:
     `"of=/dev/sda"` and `${HOME}` read as the shell reads them). That treats quoted prose as code
     (false refusals) and adds no super-linear pattern. It is not complete: what it misses gets the
     human-only once/deny prompt."""
-    for text in (command, expand_ansi_c_quotes(command), _normalize_command_for_detection(command)):
+    for text in (command, expand_ansi_c_quotes(command), _normalize_command_for_refusal(command)):
         lowered = text.lower()
         unquoted = lowered.replace("'", "").replace('"', "")
         for variant in (lowered, _FALLBACK_COMMAND_START_RE.sub("\n", lowered),
@@ -440,6 +441,8 @@ def _hardline_fallback(command: str) -> str | None:
             for pattern_re, description, _quote_masked in HARDLINE_PATTERNS_COMPILED:
                 if pattern_re.search(variant):
                     return description
+            if wipes is not None:
+                wipes += [text_rule_wipe(key, rule, variant) for rule, key, _ in DISK_WIPE_PATTERNS if rule.search(variant)]
     return None
 
 
@@ -480,7 +483,7 @@ def _names_prompt_expansion(command: str) -> bool:
     return "@P}" in text or "PS4" in text.translate(_QUOTE_CHARS)
 
 
-def _detect_hardline_command(command: str) -> tuple:
+def _detect_hardline_command(command: str, wipes: list) -> tuple:
     if _command_parser_limit_exceeded(command):
         return (True, _PARSER_LIMIT_DESCRIPTION)
     # The malformed-quoting verdict needs the author's quote state. Normalization strips escapes
@@ -500,20 +503,22 @@ def _detect_hardline_command(command: str) -> tuple:
     if "whatif" in command.lower() and not whatif_preview_is_real(command):
         patterns = _HARDLINE_PATTERNS_NO_WHATIF
     capped: list[str] = []
-    for command_variant in hardline_detection_variants(command, capped=capped):
+    for command_variant in hardline_detection_variants(command, capped=capped, normalize=_normalize_command_for_refusal):
         variant_lower = command_variant.lower()
-        masked_lower: str | None = None
-        for pattern_re, description, quote_masked in patterns:
-            if quote_masked and masked_lower is None:
+        masked: str | None = None
+        for pattern_re, description, quote_masked in (*patterns, *DISK_WIPE_PATTERNS):
+            shown, matched = command_variant, variant_lower
+            if quote_masked:
                 # Positionless rules see quoted prose as DATA, except under shell carriers
                 # (sh -c, eval, source) whose quoted argument is code — those scan raw. bash -c
                 # payloads also surface as their own raw variants via _execution_flag_findings.
-                masked_lower = (
-                    variant_lower if _contains_shell_carrier(command_variant)
-                    else _mask_quoted_prose(command_variant).lower()
-                )
-            if pattern_re.search(masked_lower if quote_masked else variant_lower):
-                return (True, description)
+                if masked is None:
+                    masked = command_variant if _contains_shell_carrier(command_variant) else _mask_quoted_prose(command_variant)
+                shown, matched = masked, masked.lower()
+            if pattern_re.search(matched):
+                if description not in DISK_WIPE_DESCRIPTIONS:
+                    return (True, description)
+                wipes.append(text_rule_wipe(description, pattern_re, shown))
     # eval code nested past _MAX_EVAL_NESTING was not inspected: fail closed like the other parser limits.
     return (True, _PARSER_LIMIT_DESCRIPTION) if capped else (False, None)
 
@@ -661,6 +666,9 @@ DANGEROUS_PATTERNS = [
     (r'\bDELETE\s+FROM\b(?!(?:(?!--|/\*)(?:[^\n;&|#<>\'"`$]|\$(?![A-Za-z_0-9\x80-\U0010ffff]*\$)))*\bWHERE\b)',
      "SQL DELETE without WHERE"),
     (r'\bTRUNCATE\s+(TABLE)?\s*\w', "SQL TRUNCATE"),
+    (MONGODB_DROP_PATTERN, MONGODB_DROP_DESCRIPTION),
+    # Not compiled: CrontabRemovalMatcher (approval/detection/crontab.py) reads crontab's own options.
+    (r'crontab -r', CRONTAB_REMOVAL_DESCRIPTION),
     (rf'>\s*{_SYSTEM_CONFIG_PATH}', "overwrite system config"),
     (r'\bsystemctl\s+(-[^\s]+\s+)*(stop|restart|disable|mask)\b', "stop/restart system service"),
     (r'\bkill\s+-9\s+-1\b', "kill all processes"),
@@ -735,7 +743,7 @@ DANGEROUS_PATTERNS = [
     (rf'>>?\s*["\']?{_PROJECT_SENSITIVE_WRITE_TARGET}["\']?{_WRITE_TARGET_BOUNDARY}', "overwrite project env/config via redirection"),
     (r'\bxargs\s+.*\brm\b', "xargs with rm"),
     # -execdir has the same semantics as -exec (runs in each match's directory).
-    (r'\bfind\b.*-exec(?:dir)?\s+(/\S*/)?rm\b', "find -exec/-execdir rm"),
+    (r'\bfind\b.*-exec(?:dir)?\s+(/\S*/)?rm\b', FIND_EXEC_RM_DESCRIPTION),
     # Unquoted brace/glob spellings the shell can expand into the flags above at run time
     # (`find . -{delete,print}`, `find . -del*`). Additive: catches these spellings only; approval is
     # still decided from source text, so `$var`/`$(...)`-built words are not covered here. `find` must
@@ -927,6 +935,7 @@ _CUSTOM_MATCHERS = {
     _PIPE_REMOTE_TO_SHELL_DESCRIPTION: _PipeRemoteToShellMatcher,
     _WMIC_SHADOW_DELETE_DESCRIPTION: WmicShadowDeleteMatcher,
     _SSH_REMOTE_POWER_DESCRIPTION: SshRemotePowerMatcher,
+    CRONTAB_REMOVAL_DESCRIPTION: CrontabRemovalMatcher,
     _DEV_TCP_REDIRECT_DESCRIPTION: _DevSocketRedirectMatcher,
     _DOWNLOAD_THEN_RUN_DESCRIPTION: lambda: DownloadThenRunMatcher(_SHELL_NAMES_RE),
 }
@@ -955,13 +964,14 @@ _CONTENT_RULE_DESCRIPTIONS = frozenset({
     "upload a secret or credential file via curl/wget (possible exfiltration)",
     "pipe a credential file into a curl/wget upload (possible exfiltration)",
     "invisible or bidirectional Unicode control character (possible obfuscation)",
+    MONGODB_DROP_DESCRIPTION,  # sits in a script or a query, whatever else the command runs
 })
 
 # Descriptions whose blast radius is the OPERATOR's own work rather than anything the session
 # owns, so an auxiliary-LLM APPROVE is not consent for them: smart mode asks the human instead of
 # consulting the guardian, and the answer covers that one command (no session/always grant).
 # Keep this list to actions that destroy state the agent did not create and cannot recreate.
-SMART_MANUAL_ONLY_DESCRIPTIONS = frozenset({OSASCRIPT_RISKY_DESCRIPTION, OSASCRIPT_OPAQUE_DESCRIPTION})
+SMART_MANUAL_ONLY_DESCRIPTIONS = frozenset({OSASCRIPT_RISKY_DESCRIPTION, OSASCRIPT_OPAQUE_DESCRIPTION}) | DISK_WIPE_DESCRIPTIONS
 
 # Preserve approvals stored under the removed interpreter regex rules.
 _REMOVED_PATTERN_KEY_ALIASES = {
@@ -996,9 +1006,10 @@ def _approval_key_aliases(pattern_key: str) -> set[str]:
 
 
 # ---- Detection ----------------------------------------------------------------------------
-def _normalize_command_for_detection(command: str) -> str:
+def _normalize_command_for_detection(command: str, *, refusal: bool = False) -> str:
     """Normalize a command before pattern matching so ANSI escapes, null bytes, Unicode fullwidth
-    forms, and shell splicing tricks cannot bypass detection."""
+    forms, and shell splicing tricks cannot bypass detection. *refusal*: the text is for the
+    hardline rules, which read the bare user home as ``~`` too (:func:`fold_home_for_refusal`)."""
     from utils.text import strip_ansi
     # Decode $'...' first: the escape strip below would turn $'\x72\x6d' into $'x72x6d', and the
     # home fold must see the decoded absolute path.
@@ -1012,6 +1023,8 @@ def _normalize_command_for_detection(command: str) -> str:
     # and C:\Users\alice\.bashrc. Resolved at detection time (not import time) so it tracks HOME/HERMES_HOME set
     # later. MUST run before the backslash strip (which would dissolve C:\Users\alice to C:Usersalice). Hermes home
     # first: on Windows it nests under the user home, and folding the user home first would eat the prefix it needs.
+    if refusal:
+        command = fold_home_for_refusal(command)
     command = _rewrite_resolved_hermes_home(command)
     command = _rewrite_resolved_user_home(command)
     # Strip backslash-escapes (r\m -> rm) and empty-string literals (r''m -> rm).
@@ -1020,6 +1033,9 @@ def _normalize_command_for_detection(command: str) -> str:
     # Collapse $IFS / ${IFS...} (incl. `${IFS:0:1}`) to a space: IFS defaults to whitespace, so `rm${IFS}-rf${IFS}/`
     # runs as `rm -rf /`, and every pattern — incl. the hardline floor — anchors on literal \s between tokens.
     return re.sub(r'\$\{IFS\b[^}]*\}|\$IFS\b', ' ', command)
+
+
+_normalize_command_for_refusal = functools.partial(_normalize_command_for_detection, refusal=True)
 
 
 def _lower_preserving_flags(command: str) -> str:
@@ -1136,6 +1152,8 @@ _MALFORMED_EXEC_DESCRIPTION = "command parser limit or malformed executable payl
 # A scan that ran out of its step budget: approval, never remembered (a session or always grant
 # would wave every later unscanned command through), and not a hardline refusal.
 _SCAN_INCOMPLETE_DESCRIPTION = "command too complex to scan fully; review before running"
+# A person answers these for one run at a time; a saved approval of such a key counts for nothing.
+NEVER_SAVED_DESCRIPTIONS = DISK_WIPE_DESCRIPTIONS | {_SCAN_INCOMPLETE_DESCRIPTION}
 # A refusal from the budget-trip fallback, which also reads quoted text as code: say so, so the block
 # message can point at splitting the command instead of claiming the operation was seen.
 _FALLBACK_MATCH_SUFFIX = " (a quick re-read of a command too complex to scan fully; quoted text can match)"
@@ -1603,7 +1621,8 @@ def _shell_command_segment(command: str, start: int) -> str:
 
 
 def _command_detection_variants(
-        command: str, eval_depth: int = 0, capped: list[str] | None = None, *, floors: bool = False):
+        command: str, eval_depth: int = 0, capped: list[str] | None = None, *, floors: bool = False,
+        normalize=_normalize_command_for_detection):
     """Variants of the command with provably inert heredoc bodies dropped (#140704).
 
     A quote in a body (`it's`) desynced every quote-aware pass and hid the command after the
@@ -1616,21 +1635,22 @@ def _command_detection_variants(
     seen: set[str] = set()
     for source in heredoc_scan_sources(command, _SHELL_NAMES_RE, floors=floors):
         for text in with_plain_redirects(dict.fromkeys((source, escape_bytes_as_text(source)))):
-            for variant in _single_command_detection_variants(text, eval_depth, capped, floors=floors):
+            for variant in _single_command_detection_variants(text, eval_depth, capped, floors=floors, normalize=normalize):
                 if variant not in seen:
                     seen.add(variant)
                     yield variant
 
 
 def _single_command_detection_variants(
-        command: str, eval_depth: int = 0, capped: list[str] | None = None, *, floors: bool = False):
+        command: str, eval_depth: int = 0, capped: list[str] | None = None, *, floors: bool = False,
+        normalize=_normalize_command_for_detection):
     from approval.detection.wrappers import literal_heredoc_bodies
     # Mask quoted newlines BEFORE normalization: normalization strips escapes (\" -> ") and ""
     # pairs, corrupting quote tracking (`echo "a\""` becomes an unterminated quote) so masking
     # afterwards could swallow a REAL unquoted newline separator. The raw command carries faithful quote state
     # once $'...' is rewritten as plain single quotes (`$'\''` otherwise desyncs every quote-aware scanner).
     command = expand_ansi_c_quotes(command)
-    normalized = _normalize_command_for_detection(_mask_quoted_newlines(command))
+    normalized = normalize(_mask_quoted_newlines(command))
     # Quote-aware grep parsing hides only structurally identified pattern operands; malformed or
     # ambiguous input stays byte-for-byte intact.
     grep_safe, _ = _grep_safe_detection_variant(normalized)
@@ -1650,13 +1670,13 @@ def _single_command_detection_variants(
     # See #69472.
     pending = [(normalized, eval_depth)]
     if re.search(r"(?:[A-Za-z]:|\\\\)[\\\\]", command) or re.search(r"[A-Za-z]:\\", command):
-        win_variant = _normalize_command_for_detection(_mask_quoted_newlines(command.replace("\\", "/")))
+        win_variant = normalize(_mask_quoted_newlines(command.replace("\\", "/")))
         if fresh(win_variant):
             yield win_variant
             # Its payloads too: from the normalized text `pwsh -c "ls; ri -r C:\\"` loses the root's slash.
             pending.append((win_variant, eval_depth))
         # Its command starts (`a; rd /s /q C:\`): marked on the RAW command (faithful quote state), then flattened.
-        marked_win = _normalize_command_for_detection(
+        marked_win = normalize(
             _mark_command_starts(_mask_quoted_newlines(command), marker=" \n").replace("\\", "/"))
         if fresh(marked_win):
             yield marked_win
@@ -1680,7 +1700,7 @@ def _single_command_detection_variants(
     # too and treat it as new shell input; each payload is shorter than its source, so recursion ends.
     for payload, payload_depth in _nested_payloads(_mask_quoted_newlines(command), eval_depth, capped):
         if payload != command:
-            for variant in _command_detection_variants(payload, payload_depth, capped, floors=floors):
+            for variant in _command_detection_variants(payload, payload_depth, capped, floors=floors, normalize=normalize):
                 if fresh(variant):
                     yield variant
     # Subshell `(cmd)` / brace-group `{ cmd; }` openers put `cmd` at a real command position the flat `_CMDPOS`
@@ -1694,16 +1714,16 @@ def _single_command_detection_variants(
     # quote, no start was marked, and the hardline floor let it through. Mark starts on the RAW
     # command (only quoted newlines masked), then normalize; the leading space keeps the marker
     # from being eaten as a `\<newline>` continuation when the preceding text ends in a backslash.
-    faithful = _normalize_command_for_detection(_mark_command_starts(_mask_quoted_newlines(command), marker=" \n"))
+    faithful = normalize(_mark_command_starts(_mask_quoted_newlines(command), marker=" \n"))
     if fresh(faithful):
         yield faithful
     # An escaped separator is literal text inside its word (`git push -o ci\;skip -f`), but
     # normalization strips the backslash and leaves a real `;` that ends a segment-bounded match.
     # The same holds for an escaped space or quote inside an option value (`git -C my\\ repo push -f`).
     joined = _join_escaped_word_chars(command)
-    if joined != command and fresh(variant := _normalize_command_for_detection(_mask_quoted_newlines(joined))):
+    if joined != command and fresh(variant := normalize(_mask_quoted_newlines(joined))):
         yield variant
-    yield from filter(fresh, [unquoted_word_variant(command, _iter_shell_command_word_spans, _normalize_command_for_detection, _mark_command_starts)])  # rm '-rf' X (#131539)
+    yield from filter(fresh, [unquoted_word_variant(command, _iter_shell_command_word_spans, normalize, _mark_command_starts)])  # rm '-rf' X (#131539)
     # Quoting/escaping can spell an executable in pieces (r\m, r''m). Keep that deobfuscation scoped
     # to command words so arguments don't false-positive.
     # One variant with EVERY command word deobfuscated, not one full-length variant per word: a heredoc
@@ -1928,17 +1948,23 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         return
     for description, _ in _execution_flag_findings_both_reads(command):
         yield description
+    yield from find_exec_rm_findings(command)  # `-exec sudo rm`, or a wrapped rm in a later -exec
     if _is_shell_token_spliced_gateway_lifecycle(command):
         yield _GATEWAY_LIFECYCLE_SPLICE_DESCRIPTION
     if _HIDDEN_VARIATION_SELECTOR_RE.search(command):
         yield _INVISIBLE_UNICODE_DESCRIPTION
+    yield from disk_copy_findings(command)  # last: a command that already asks keeps its approval key
 
 
 def detect_dangerous_command(command: str) -> tuple:
     """Check dangerous patterns -> (is_dangerous, pattern_key, description) for the first match."""
+    if wiped := disk_wipe(command):  # first: no saved approval of another finding may cover it
+        key, disks = wiped
+        return (True, key, f"{key}: {disks}")
     try:
         with _parser_budget.parser_budget(command):
-            description = next(_iter_dangerous_descriptions(command), None)
+            other, mongodb_drop = split_mongodb_drop(_iter_dangerous_descriptions(command))
+            description = with_git_discard(command, other) or mongodb_drop
     except _parser_budget.ParserBudgetExceeded:
         description = _SCAN_INCOMPLETE_DESCRIPTION
     except RecursionError:
@@ -1950,13 +1976,13 @@ def detect_dangerous_command(command: str) -> tuple:
     return (True, description, description)
 
 
-def detect_content_rule_keys(command: str) -> list[str]:
-    """Pattern keys of every content-level rule (``_CONTENT_RULE_DESCRIPTIONS``) the command matches,
+def detect_content_rule_keys(command: str, rules: frozenset[str] = _CONTENT_RULE_DESCRIPTIONS) -> list[str]:
+    """Pattern keys of every content-level rule (or of the given *rules*) the command matches,
     wherever they fall in detection order. The approval gates require consent for these on top of
     the first match, so an approved pipe-to-shell cannot wave through a credential upload."""
     try:
         with _parser_budget.parser_budget(command):
-            return list(dict.fromkeys(_iter_dangerous_descriptions(command, only=_CONTENT_RULE_DESCRIPTIONS)))
+            return list(dict.fromkeys(_iter_dangerous_descriptions(command, only=rules)))
     except (_parser_budget.ParserBudgetExceeded, RecursionError):
         # Safe only because the hardline scan walks every variant under an equal budget, so it ran
         # out too, and the gates then require a one-shot approval for the whole command (pinned).

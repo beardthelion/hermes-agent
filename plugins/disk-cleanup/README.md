@@ -15,7 +15,7 @@ never needs to remember to call a tool.
 | Hook | Behaviour |
 |---|---|
 | `pre_tool_call` | Snapshot which paths named in the call's arguments do not exist yet, keyed by the owning task/session plus `tool_call_id` (the id alone is not unique: llama.cpp reuses one constant id). |
-| `post_tool_call` | When `write_file` / `terminal` / `patch` creates a file matching `test_*`, `tmp_*`, or `*.test.*` inside `HERMES_HOME` — a path named in the call that did not exist before it — track it silently as `test` / `temp` / `cron-output`. Existing files the call edits, runs or lists are never tracked, and neither is any path the call's own snapshot did not cover (e.g. one another plugin's `modify` hook swapped in). Calls without a `tool_call_id` (execute_code RPC) are not tracked. |
+| `post_tool_call` | When `write_file` / `terminal` / `patch` creates a file matching `test_*`, `tmp_*`, or `*.test.*` directly in `HERMES_HOME` (not in a subfolder) or under `/tmp/hermes-*`, or any file under `cache/` or `cron/output/` — a path named in the call that did not exist before it — track it silently as `test` / `temp` / `cron-output`. Existing files the call edits, runs or lists are never tracked, and neither is any path the call's own snapshot did not cover (e.g. one another plugin's `modify` hook swapped in). Calls without a `tool_call_id` (execute_code RPC) are not tracked. <!-- no-tmp: ok — legacy scratch scope this plugin cleans up --> |
 | `on_session_end` | If any test files were auto-tracked during this turn, run `quick` cleanup (no prompts). |
 
 Deletion rules (same as the original PR):
@@ -25,7 +25,7 @@ Deletion rules (same as the original PR):
 | `test` | every session end | Never |
 | `temp` | >7 days since tracked | Never |
 | `cron-output` | >14 days since tracked | Never |
-| empty dirs under HERMES_HOME | always | Never |
+| empty dirs Hermes made (`pairing/`, `platforms/`, old media caches) | always | Never |
 | `research` | >30 days, beyond 10 newest | Always (deep only) |
 | `chrome-profile` | >14 days since tracked | Always (deep only) |
 | files >500 MB | never auto | Always (deep only) |
@@ -49,10 +49,16 @@ Deletion rules (same as the original PR):
 - The state directory `$HERMES_HOME/disk-cleanup/` is itself excluded
 - `$HERMES_HOME/logs/`, `memories/`, `sessions/`, `skills/`, `plugins/`,
   and config files are never tracked
-- User project trees (`workspace/`, `projects/`, `plans/`, `home/`, `patches/`,
-  `skins/`, `themes/`, `contributors/`, `profiles/`, `backups/`) and `kanban/`
-  (task attachments/workspaces) are never tracked or swept, even for files
-  named `test_*`/`tmp_*`
+- Your own folders are never auto-tracked or swept: a `test_*`/`tmp_*` file in
+  any subfolder of `HERMES_HOME` (`scripts/`, `projects/`, `workbenches/`, one
+  you add yourself) stays, and so do empty folders. Only `cache/` and
+  `cron/output/` are cleaned below the top level
+- A `test_*`/`tmp_*` file the agent creates directly in `HERMES_HOME` counts as
+  scratch and is deleted at session end. Keep files you need in a folder
+- Entries recorded by older versions are checked against these rules before
+  `quick` deletes or `dry-run` lists them; ones that no longer qualify are
+  dropped from tracking and the file stays. A file you add with
+  `/disk-cleanup track <path> test` can still be deleted inside your own folders
 - A tracked *directory* under a protected top level (e.g. `cache/`, which holds
   terminal snapshots) is never removed; only its files age out. Stale entries
   are logged as `SKIPPED` and dropped

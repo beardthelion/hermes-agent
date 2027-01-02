@@ -22,7 +22,7 @@ import { SOURCE_VIEW_THEME as SHIKI_THEME } from '@/components/chat/shiki-config
 import { LazyShiki as ShikiHighlighter, ViewportShiki } from '@/components/chat/shiki-highlighter'
 import { ShowInFolderFrom } from '@/components/chat/show-in-folder'
 import { PageLoader } from '@/components/page-loader'
-import { Tip, TipHintLabel } from '@/components/ui/tooltip'
+import { Tip, TipHintLabel, TipKeybindLabel } from '@/components/ui/tooltip'
 import { translateNow, useI18n } from '@/i18n'
 import {
   desktopFileDiff,
@@ -37,6 +37,7 @@ import {
   writeDesktopFileText
 } from '@/lib/desktop-fs'
 import { ExternalLink } from '@/lib/external-link'
+import { parseFrontmatter } from '@/lib/frontmatter'
 import { Check, Pencil, X } from '@/lib/icons'
 import { createMemoizedMathPlugin } from '@/lib/katex-memo'
 import { formatCombo } from '@/lib/keybinds/combo'
@@ -70,7 +71,7 @@ import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
 import { EditorSelectionToChat } from './editor-selection-to-chat'
 import { DiskConflictNotice, type DiskText, fileEditScopeKey, lostBytes, useDiskConflict } from './preview-disk-conflict'
-import { usePreviewEditKey } from './preview-edit-key'
+import { usePreviewEditShortcut } from './preview-edit-shortcut'
 import { previewFileIsWatched, resolveBinaryPreviewDataUrl } from './preview-file-watch'
 import { useLeaveEdit } from './preview-leave-edit'
 import { type LineSelection, useLineSelection } from './preview-line-selection'
@@ -254,7 +255,7 @@ function looksBinaryBytes(bytes: Uint8Array) {
   return suspicious / Math.min(bytes.length, 4096) > 0.12
 }
 
-function dataUrlToBlob(dataUrl: string) {
+export function pdfDataUrlToBlob(dataUrl: string) {
   const comma = dataUrl.indexOf(',')
 
   if (comma < 0 || !dataUrl.startsWith('data:')) {
@@ -508,8 +509,34 @@ const PREVIEW_REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), remarkPr
 const PREVIEW_REHYPE_PLUGINS = [...Object.values(defaultRehypePlugins), rehypePreviewHeadingIds]
 const PREVIEW_REHYPE_PLUGINS_WITH_LINES = [...PREVIEW_REHYPE_PLUGINS, rehypePreviewSourceLines]
 
+// A note's leading YAML frontmatter is metadata, not prose: as markdown it
+// renders as a rule, one run-on paragraph of `key: value` lines and a
+// setext heading. Show it as a key/value block above the body instead.
+function FrontmatterBlock({ meta }: { meta: [string, string][] }) {
+  return (
+    <div
+      className="mb-3 grid gap-1 rounded-lg border border-(--ui-stroke-tertiary) bg-(--ui-bg-quinary) p-3"
+      data-preview-frontmatter=""
+    >
+      {meta.map(([key, value], index) => (
+        <div className="flex gap-2 text-[0.68rem] leading-4" key={`${index}:${key}`}>
+          <span className="w-28 shrink-0 font-medium text-(--ui-text-tertiary)">{key}</span>
+          <span className="min-w-0 whitespace-pre-wrap break-words text-(--ui-text-secondary)">{value}</span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 export function MarkdownPreview({ filePath, sessionId, text }: { filePath?: string; sessionId?: string; text: string }) {
-  const mathText = useMemo(() => normalizeFilePreviewMath(text), [text])
+  // The block's lines stay as blank ones, so every block below keeps its line in the file.
+  const { meta, noteText } = useMemo(() => {
+    const { body, meta } = parseFrontmatter(text)
+
+    return { meta, noteText: '\n'.repeat(text.split('\n').length - body.split('\n').length) + body }
+  }, [text])
+
+  const mathText = useMemo(() => normalizeFilePreviewMath(noteText), [noteText])
   // Math put on lines of its own moves everything below it, so then no block claims a line of the file.
   const sameLines = useMemo(() => mathText.split('\n').length === text.split('\n').length, [mathText, text])
 
@@ -519,9 +546,11 @@ export function MarkdownPreview({ filePath, sessionId, text }: { filePath?: stri
     <PreviewNoteContext.Provider value={note}>
       <div
         className="preview-markdown mx-auto max-w-3xl px-4 py-3 text-sm text-foreground"
+        data-link-chat={sessionId}
         data-preview-markdown=""
         data-selectable-text="true"
       >
+        {meta.length > 0 && <FrontmatterBlock meta={meta} />}
         <Streamdown
           components={MARKDOWN_COMPONENTS}
           controls={false}
@@ -977,7 +1006,7 @@ function PreviewTrailingActions({ canEdit, filePath, isMarkdown, mode, onEdit, s
       <PreviewFileActions filePath={filePath} sessionId={sessionId} />
       {exportable && <ReportExportMenu filePath={filePath} sessionId={sessionId} text={text} />}
       {canEdit && (
-        <Tip label={`${t.preview.edit} (e)`}>
+        <Tip label={<TipKeybindLabel actionId="view.editPreview" text={t.preview.edit} />}>
           <button
             className="flex items-center gap-1 text-[0.625rem] font-bold text-muted-foreground underline-offset-4 transition-colors hover:text-foreground"
             onClick={onEdit}
@@ -1296,7 +1325,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     let objectUrl: string
 
     try {
-      objectUrl = URL.createObjectURL(dataUrlToBlob(state.dataUrl))
+      objectUrl = URL.createObjectURL(pdfDataUrlToBlob(state.dataUrl))
       setPdfUrl(objectUrl)
     } catch (error) {
       setPdfError(error instanceof Error ? error.message : String(error))
@@ -1358,7 +1387,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     setEditing(true)
   }
 
-  const hoverProps = usePreviewEditKey({ canEdit, editing }, readViewRef, beginEdit)
+  usePreviewEditShortcut(readViewRef, canEdit, beginEdit)
 
   // Drops the loaded text together with the editor: it is older than the file now, and an Edit
   // pressed before the reload starts would open on it.
@@ -1629,11 +1658,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     }
 
     return (
-      <div
-        className="flex h-full flex-col overflow-hidden bg-transparent"
-        ref={readViewRef}
-        {...hoverProps}
-      >
+      <div className="flex h-full flex-col overflow-hidden bg-transparent" ref={readViewRef}>
         <PreviewNotice lossy={state.lossy} truncated={state.truncated} />
         <PreviewModeSwitcher
           active={mode}
