@@ -14,7 +14,8 @@ export interface TraceRow {
   trace?: AgentTrace
 }
 
-const FPS = 30
+// Allow for fractional frame timestamps (16.6 ms on a 60 Hz display), or the loop skips a refresh.
+const FPS = 61
 /** Once it scrolls, between pulses the line creeps about a pixel a second: a few paints a second are enough. */
 const CALM_PAINT_MS = 250
 const ZOOM_MS = 700

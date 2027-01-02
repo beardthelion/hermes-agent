@@ -289,12 +289,14 @@ def run(leg):
         _watch(leg)
     finally:
         concat = leg.stop_video()
+    # The PNG demuxer otherwise rounds frame timestamps to 40 ms before video encoding.
+    concat.write_text(re.sub(r"(file .*?\n)", r"\1option framerate 1000\n", concat.read_text()))
     if os.environ.get("TRACE_CONTROLS"):
         _after(leg)
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg:
         out = leg.out_dir.parent / "video" / f"{leg.name}-trace.mp4"
         subprocess.run([ffmpeg, "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(concat), "-vf",
-                        "fps=30,scale=trunc(iw/2)*2:trunc(ih/2)*2", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-crf", "18",
+                        "fps=60,scale=trunc(iw/2)*2:trunc(ih/2)*2", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-crf", "18",
                         str(out)], check=True, timeout=600)
         leg.record("video", str(out))

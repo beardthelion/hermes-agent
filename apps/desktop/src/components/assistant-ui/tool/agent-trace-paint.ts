@@ -14,7 +14,7 @@ export interface TraceInk {
   warm: string
 }
 
-/** Room right of "now" for the live dot and the curve back to the parent. */
+/** Room right of "now" for the live dot and failure mark. */
 const END_ROOM = 14
 const DOT = 3
 /** Farthest a branch runs from one line to the next with no text between them. */
@@ -101,7 +101,7 @@ export function paintTraces(
 
     for (let index = trace.steps.length - 1; index >= 0; index -= 1) {
       const step = trace.steps[index]!
-      const px = grid ? x(Math.round(step.at / grid) * grid) : Math.round(x(step.at))
+      const px = grid ? x(Math.round(step.at / grid) * grid) : x(step.at)
 
       if (px < 0) {
         break
