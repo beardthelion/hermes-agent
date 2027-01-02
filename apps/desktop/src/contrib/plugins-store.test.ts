@@ -2,10 +2,12 @@
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { isSharedPreferenceKey } from '@/lib/ui-preferences/keys'
+import { $shellChoice } from '@/store/shell-variant'
 
 import {
   $bundledPluginDecisions,
   $effectivePluginDecisions,
+  $listedPluginRecords,
   $pluginDecisions,
   bundledPluginActive,
   dropPlugin,
@@ -20,6 +22,8 @@ afterEach(() => {
   window.localStorage.clear()
   $pluginDecisions.set({})
   $bundledPluginDecisions.set({})
+  $shellChoice.set(null)
+  dropPlugin('hermes-bots')
   dropPlugin('probe')
   dropPlugin('radio')
   dropPlugin('installed')
@@ -44,6 +48,27 @@ it('lets the machine-wide choice win over a stale per-origin one, then falls bac
   expect(bundledPluginActive('probe', false)).toBe(false)
   expect(bundledPluginActive('probe')).toBe(true)
   expect(pluginActive('probe', false)).toBe(false)
+})
+
+it('always runs Bot Mode in the redesign, unlisted, and leaves classic its switch', async () => {
+  publishPlugin({ id: 'hermes-bots', kind: 'bundled', name: 'Agents', status: 'loaded' })
+  publishPlugin({ id: 'radio', kind: 'bundled', name: 'Radio', status: 'disabled' })
+  // Saved by an older build, or by closing the pane in classic.
+  $bundledPluginDecisions.set({ 'hermes-bots': false })
+
+  expect(bundledPluginActive('hermes-bots')).toBe(true)
+  expect($effectivePluginDecisions.get()['hermes-bots']).toBe(true)
+  expect(Object.keys($listedPluginRecords.get())).toEqual(['radio'])
+
+  $bundledPluginDecisions.set({})
+  await setPluginEnabled('hermes-bots', false)
+  expect($bundledPluginDecisions.get()).toEqual({})
+
+  $shellChoice.set(false)
+  await setPluginEnabled('hermes-bots', false)
+  expect(bundledPluginActive('hermes-bots')).toBe(false)
+  expect($effectivePluginDecisions.get()['hermes-bots']).toBe(false)
+  expect(Object.keys($listedPluginRecords.get())).toEqual(['hermes-bots', 'radio'])
 })
 
 it('adopts pre-existing per-origin bundled choices into the machine map without overwriting one', () => {

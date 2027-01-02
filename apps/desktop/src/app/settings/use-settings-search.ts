@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useCallback } from 'react'
 
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
-import { $pluginRecords } from '@/contrib/plugins-store'
+import { $listedPluginRecords } from '@/contrib/plugins-store'
 import { getEnvVars, getHermesConfigSchema } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { type IconComponent, Monitor, Package, Settings2, SlidersHorizontal, Wrench } from '@/lib/icons'
@@ -75,7 +75,7 @@ export function useSettingsSearchCatalog(enabled: boolean) {
   const gatewayState = useStore($gatewayState)
   const connectionId = useStore($activeConnectionId)
   const profile = useStore($activeGatewayProfile)
-  const desktopPluginRecords = useStore($pluginRecords)
+  const desktopPluginRecords = useStore($listedPluginRecords)
 
   const { data: agentPlugins = [] } = useQuery({
     queryKey: ['desktop-settings-search-plugins', connectionId, profile],

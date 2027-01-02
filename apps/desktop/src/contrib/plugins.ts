@@ -13,6 +13,8 @@
  *    — the agent's/user's doors, watched + hot-reloaded by the runtime loader.
  */
 
+import { $builtInPlugins } from '@/store/shell-policy'
+
 import { trackGatewayEventDisposers } from './events'
 import { createPluginContext, declaredCapabilities, type HermesPlugin } from './plugin'
 import {
@@ -123,11 +125,11 @@ export function discoverBundledPlugins(): void {
 
   // `persistentAtom` refreshes the shared map when another window writes it; discovery only
   // read the switch once before this, which left the plugin running (or missing) until reload.
-  $bundledPluginDecisions.listen(() => {
-    for (const applyEffective of reconcile) {
-      applyEffective()
-    }
-  })
+  const applyAll = () => reconcile.forEach(applyEffective => applyEffective())
+
+  $bundledPluginDecisions.listen(applyAll)
+  // Changing shell changes which plugins have a switch at all.
+  $builtInPlugins.listen(applyAll)
 
   // The SELF-MAINTAINING disk door (fs-watched hot reloads, slow folder
   // reconciliation) — the runtime loader pipeline's real, shipping consumer.

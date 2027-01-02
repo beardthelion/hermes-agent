@@ -26,6 +26,14 @@ export const $capabilitiesManagedPerAgent = gate(portal => portal)
 /** Bots are a section of the Agents page, so the Bots plugin registers no sidebar pane. */
 export const $botsInAgentsPage = gate(portal => portal)
 
+/** Bundled plugins the redesign is built on, so they always run there and no plugin list offers a switch:
+ *  its agent cards, Bot Chats and group chats ARE Bot Mode, and with it off a card silently opened a new
+ *  chat instead of the agent's own. A saved "off" is kept, not applied: classic still has the switch. */
+export const $builtInPlugins: ReadableAtom<ReadonlySet<string>> = computed(
+  $portalPreferred,
+  portal => new Set(portal ? ['hermes-bots'] : [])
+)
+
 /** Deleting a chat leaves the toast stack alone; classic dismisses every toast on a delete. */
 export const $deleteKeepsNotifications = gate(portal => portal)
 

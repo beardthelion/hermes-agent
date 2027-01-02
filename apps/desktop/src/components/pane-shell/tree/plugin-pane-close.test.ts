@@ -69,4 +69,19 @@ describe('closing plugin panes', () => {
     expect(setPluginEnabled).toHaveBeenCalledWith('single', false)
     expect(allPaneIds($layoutTree.get()!)).toContain('single:pane')
   })
+
+  it('only dismisses the last pane of a plugin the redesign is built on', () => {
+    registerPluginPane('hermes-bots', 'hermes-bots:routines')
+    $layoutTree.set(
+      split('row', [
+        group(['workspace'], { active: 'workspace', id: 'g-main' }),
+        group(['hermes-bots:routines'], { active: 'hermes-bots:routines', id: 'g-routines' })
+      ])
+    )
+
+    closeTreePane('hermes-bots:routines')
+
+    expect(setPluginEnabled).not.toHaveBeenCalled()
+    expect(allPaneIds($layoutTree.get()!)).not.toContain('hermes-bots:routines')
+  })
 })

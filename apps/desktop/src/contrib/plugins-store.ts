@@ -13,6 +13,7 @@ import { atom, computed } from 'nanostores'
 import type { Codec } from '@/lib/persisted'
 import { persistentAtom } from '@/lib/persisted'
 import { readKey, writeKey } from '@/lib/storage'
+import { $builtInPlugins } from '@/store/shell-policy'
 
 /** True while the disk door's FIRST scan is in flight. Boot code that must
  *  not mistake a not-yet-registered plugin for a missing one (remembered-route
@@ -111,9 +112,14 @@ export const $bundledPluginDecisions = persistentAtom<Record<string, boolean>>(
   decisionsCodec
 )
 
-/** A BUNDLED plugin's switch: the machine-wide choice first (the desktop app and its Webapp answer
- *  together), then a per-origin choice made before that map existed, then the plugin's default. */
+/** A BUNDLED plugin's switch: always on where the shell is built on it. Otherwise the machine-wide
+ *  choice first (the desktop app and its Webapp answer together), then a per-origin choice made before
+ *  that map existed, then the plugin's default. */
 export function bundledPluginActive(id: string, defaultEnabled = true): boolean {
+  if ($builtInPlugins.get().has(id)) {
+    return true
+  }
+
   const shared = $bundledPluginDecisions.get()
 
   return id in shared ? shared[id] : pluginActive(id, defaultEnabled)
@@ -123,8 +129,9 @@ export function bundledPluginActive(id: string, defaultEnabled = true): boolean 
  *  when it has one, so Bot Mode's relay (and any plugin gate) agrees with what discovery loaded,
  *  while installed plugins keep this origin's grant. */
 export const $effectivePluginDecisions = computed(
-  [$pluginDecisions, $bundledPluginDecisions],
-  (local, shared) => ({ ...local, ...shared })
+  [$pluginDecisions, $bundledPluginDecisions, $builtInPlugins],
+  (local, shared, builtIn) =>
+    Object.fromEntries(Object.entries({ ...local, ...shared }).map(([id, on]) => [id, on || builtIn.has(id)]))
 )
 
 /** Bundled ids discovery adopted from this origin's pre-shared-map choices. A snapshot apply can
@@ -449,6 +456,11 @@ export function forgetDiskPluginFolder(file: string): void {
 
 export const $pluginRecords = atom<Record<string, PluginRecord>>({})
 
+/** The records a plugin list, count or search shows: everything but the plugins the shell is built on. */
+export const $listedPluginRecords = computed([$pluginRecords, $builtInPlugins], (records, builtIn) =>
+  Object.fromEntries(Object.entries(records).filter(([id]) => !builtIn.has(id)))
+)
+
 /** Loader-owned lifecycle controls for a plugin (activate/deactivate). */
 export interface PluginHandle {
   activate: () => Promise<void> | void
@@ -570,6 +582,11 @@ async function enableDesktopPlugins(matches: (record: PluginRecord) => boolean, 
 /** Live toggle: deactivate + remember, or forget + reactivate. A BUNDLED plugin's choice is the
  *  machine's (shared with the Webapp); an installed plugin's stays in this origin. */
 export async function setPluginEnabled(id: string, enabled: boolean, keepUserChoice = false): Promise<void> {
+  // Nothing to switch, and an "off" saved here would surface later in classic.
+  if ($builtInPlugins.get().has(id)) {
+    return
+  }
+
   const handle = handles.get(id)
 
   if (handle?.choose) {
