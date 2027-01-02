@@ -290,7 +290,8 @@ def run(leg):
     finally:
         concat = leg.stop_video()
     # The PNG demuxer otherwise rounds frame timestamps to 40 ms before video encoding.
-    concat.write_text(re.sub(r"(file .*?\n)", r"\1option framerate 1000\n", concat.read_text()))
+    manifest = concat.read_text(encoding="utf-8-sig")
+    concat.write_text(re.sub(r"(file .*?\n)", r"\1option framerate 1000\n", manifest), encoding="utf-8")
     if os.environ.get("TRACE_CONTROLS"):
         _after(leg)
     ffmpeg = shutil.which("ffmpeg")
