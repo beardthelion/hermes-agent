@@ -412,7 +412,7 @@ def _resolve_api_key_provider_secret(provider_id: str, pconfig: ProviderConfig) 
             entry = pool.peek()
             candidates = [entry] if entry is not None else []
             try:
-                for extra in pool.entries():
+                for extra in pool.candidates():
                     if extra is not None and getattr(extra, "last_status", None) != STATUS_DEAD and all(extra is not c for c in candidates):
                         candidates.append(extra)
             except Exception:
@@ -1026,13 +1026,11 @@ def _merge_disk_cooldown_state(
     if not isinstance(disk_entry, dict):
         return entry
     try:
-        from agent.credential_pool import (
-            PooledCredential, STATUS_DEAD, STATUS_EXHAUSTED, _exhausted_until, _parse_absolute_timestamp,
-        )
+        from agent.credential_pool import STATUS_DEAD, STATUS_EXHAUSTED, _parse_absolute_timestamp
         # Per model, the latest cooldown wins; a newer reset wins for the cooldowns (and kinds) it cleared, and a
         # re-authed entry cleared its status on purpose: no old cooldown is resurrected onto the fresh credential.
         from agent.credential_pool_model_cooldowns import merge_row_model_cooldowns
-        from agent.credential_pool_selection import with_disk_status
+        from agent.credential_pool_selection import with_binding_status, with_disk_status
         cleared_ts = _parse_absolute_timestamp(disk_entry.get("status_cleared_at")) or 0.0
         if cleared_ts > (_parse_absolute_timestamp(entry.get("status_cleared_at")) or 0.0):
             reset_fields = ("model_cooldowns", "model_cooldown_kinds", "status_cleared_at", "model_cooldown_provider_dated")
@@ -1047,14 +1045,7 @@ def _merge_disk_cooldown_state(
             return merged
         if reauthed:
             return entry
-        disk_ts = _parse_absolute_timestamp(disk_entry.get("last_status_at")) or 0.0
-        if disk_ts <= mem_ts:
-            return merged
-        if disk_status == STATUS_EXHAUSTED:
-            until = _exhausted_until(PooledCredential.from_dict(provider_id, disk_entry))
-            if until is None or until <= time.time():
-                return merged
-        return with_disk_status(merged, disk_entry)
+        return with_binding_status(merged, disk_entry, provider_id)
     except Exception:  # pragma: no cover - best-effort merge
         return entry
 
@@ -2021,7 +2012,6 @@ def get_api_key_provider_status(provider_id: str, pconfig: Optional[ProviderConf
 
 def _external_process_auth_evidence(provider_id: str, resolved_command: Optional[str], base_url: str = "") -> tuple[bool, Optional[str]]:
     """Best-effort POSITIVE evidence ``(verified, source)`` that an external-process CLI is authed.
-
     False means "not verifiable from here", NOT "signed out". Subprocess-free (spawning the CLI from
     status endpoints/pickers re-creates a cold-start stall). Generic evidence
     for any external-process profile is its binary resolving: the subprocess owns real auth and Hermes
@@ -2031,7 +2021,8 @@ def _external_process_auth_evidence(provider_id: str, resolved_command: Optional
     evidence = _credential_profile(provider_id)
     evidence = evidence.external_auth_evidence() if evidence else None
     if evidence is not None:
-        return evidence
+        from agent.credential_pool_plugin import evidence_with_benched_pool
+        return evidence_with_benched_pool(provider_id, evidence)
     return (True, f"command: {resolved_command}") if resolved_command else (
         (True, f"endpoint: {base_url}") if base_url.startswith("acp+tcp://") else (False, None))
 
