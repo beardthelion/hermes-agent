@@ -43,7 +43,7 @@ from approval.detection.windows_hardline import whatif_preview_is_real, windows_
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
 from approval.detection.powershell_options import _PS_ENCODED_COMMAND_SWITCH
 from approval.detection.quoted_args import unquoted_word_variant
-from approval.detection.quoted_newlines import _mask_quoted_newlines, with_plain_redirects
+from approval.detection.quoted_newlines import _mask_quoted_newlines, _mask_quoted_prose, with_plain_redirects
 from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATION_SELECTOR_RE
 from approval.detection.wmic import WmicShadowDeleteMatcher
 from approval.detection.remote_power import SshRemotePowerMatcher
@@ -366,22 +366,6 @@ def _contains_shell_carrier(command: str) -> bool:
     return any(
         os.path.basename(_deobfuscate_shell_word_for_detection(word)).lower() in _SHELL_CARRIER_NAMES
         for _, _, word in _iter_shell_command_word_spans(command)
-    )
-
-
-def _mask_quoted_prose(command: str) -> str:
-    """Blank out quoted string CONTENT for positionless hardline matching (detection-only).
-    Quote characters stay; inside double quotes `$(...)` and backtick spans are kept RAW because
-    the shell really executes them. An unclosed quote masks to end-of-string, which cannot hide a
-    runnable command (the shell would not run it either).
-
-    Detection-only rewrite used by the quote-masked rules (redirect-to-block-device, fork bomb):
-    text inside single or double quotes is data the shell passes as an argument, so `echo "cat f >
-    /dev/sda"` must not trip them (#93392). Unquoted text is untouched.
-    """
-    return "".join(
-        command[i:j] if quote is None or kind in ("quote", "subst") else " " * (j - i)
-        for kind, i, j, quote in _scan_shell(command, subst="q", naive_backtick=True)
     )
 
 

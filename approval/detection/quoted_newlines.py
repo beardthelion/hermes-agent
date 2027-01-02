@@ -1,10 +1,26 @@
-"""Quote-aware newline masking for :mod:`approval.detection.patterns` (detection-only, no approval state)."""
+"""Quote-aware newline and prose masking for :mod:`approval.detection.patterns` (detection-only, no approval state)."""
 
 import re
 from bisect import bisect_left
 from collections.abc import Iterable, Iterator
 
 from approval.detection.parser_budget import _scan_shell
+
+
+def _mask_quoted_prose(command: str) -> str:
+    """Blank out quoted string CONTENT for positionless hardline matching (detection-only).
+    Quote characters stay; inside double quotes `$(...)` and backtick spans are kept RAW because
+    the shell really executes them. An unclosed quote masks to end-of-string, which cannot hide a
+    runnable command (the shell would not run it either).
+
+    Detection-only rewrite used by the quote-masked rules (redirect-to-block-device, fork bomb):
+    text inside single or double quotes is data the shell passes as an argument, so `echo "cat f >
+    /dev/sda"` must not trip them (#93392). Unquoted text is untouched.
+    """
+    return "".join(
+        command[i:j] if quote is None or kind in ("quote", "subst") else " " * (j - i)
+        for kind, i, j, quote in _scan_shell(command, subst="q", naive_backtick=True)
+    )
 
 
 def _mask_quoted_newlines(command: str) -> str:
