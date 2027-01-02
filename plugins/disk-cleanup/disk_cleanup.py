@@ -1,8 +1,9 @@
 """disk_cleanup — ephemeral file cleanup library behind the disk-cleanup plugin.
 
 Rules: test files delete at task end (age >= 0); temp after 7 days; cron-output
-after 14 days; empty dirs under HERMES_HOME always. Prompt-only: research
+after 14 days; empty Hermes-made dirs under HERMES_HOME always. Prompt-only: research
 (keep 10 newest, > 30 days), chrome-profile > 14 days, any file > 500 MB.
+Test files are auto-tracked only directly in HERMES_HOME (or /tmp/hermes-*), never in a subfolder.
 Scope: strictly HERMES_HOME and /tmp/hermes-*; never ~/.hermes/logs/ or system dirs.
 """
 
@@ -102,22 +103,29 @@ def save_tracked(tracked: list[dict[str, Any]]) -> None:
 ALLOWED_CATEGORIES = {
     "temp", "test", "research", "download", "chrome-profile", "cron-output", "other"}
 
-# Top-level HERMES_HOME dirs whose empty subdirs are never swept (last row: user project trees).
+# Top-level HERMES_HOME dirs inside which a tracked DIRECTORY is never removed.
 _EMPTY_DIR_PROTECTED_TOP_LEVEL = frozenset({
     "logs", "memories", "sessions", "cron", "cronjobs",
     "cache", "skills", "plugins", "disk-cleanup", "optional-skills",
     "hermes-agent", "backups", "profiles", ".worktrees",
-    "patches", "projects", "skins", "themes", "contributors", "scripts",
+    "patches", "projects", "skins", "themes", "contributors",
     # Per-profile user trees bootstrapped by ``profiles.py::_PROFILE_DIRS`` (#112859).
     "workspace", "plans", "home",
     # Kanban owns its own lifecycle (workspaces GC'd at terminal state, attachments live with the task).
     "kanban"})
 
+# The only top-level dirs the empty-dir sweep enters: Hermes creates them on demand and recreates them when
+# needed. Any other folder may be the user's, and an empty one can be meaningful, so it is left alone.
+_EMPTY_DIR_SWEEP_TOP_LEVEL = frozenset({
+    "pairing", "platforms", "whatsapp", "whatsapp_cloud", "matrix", "pending_messages",
+    "image_cache", "audio_cache", "video_cache", "document_cache", "browser_screenshots",
+    "web_cache", "exec_spill", "delegation_cache", "piper_voices_cache"})
+
 _EMPTY_DIR_SWEEP_PRUNE_DIRS = frozenset({
     ".git", "node_modules", "venv", ".venv", "site-packages", "__pycache__"})
 
-# Top-level HERMES_HOME entries guess_category() never auto-tracks: state, logs, memory,
-# sessions, config/secrets, and user project trees (test_* inside projects/ is not disposable).
+# Top-level HERMES_HOME entries that are never disposable, not even when tracked with the ``track``
+# command: state, logs, memory, sessions, config/secrets, and user project trees.
 _NEVER_TRACK_TOP_LEVEL = frozenset({
     "disk-cleanup", "logs", "memories", "sessions", "config.yaml",
     "skills", "plugins", ".env", "USER.md", "MEMORY.md", "SOUL.md",
@@ -126,7 +134,7 @@ _NEVER_TRACK_TOP_LEVEL = frozenset({
     # User-authored and project trees — never auto-delete files inside these just because they happen to be
     # named test_* or tmp_* (#75403, also #32164, #37721). ``workspace``, ``plans`` and ``home`` are the
     # per-profile user trees bootstrapped by ``profiles.py::_PROFILE_DIRS`` (#112859).
-    "patches", "projects", "skins", "themes", "contributors", "scripts",
+    "patches", "projects", "skins", "themes", "contributors",
     "profiles", "backups", "optional-skills", "workspace", "plans", "home",
     # Kanban task attachments/workspaces have their own lifecycle; test_* staging files there are
     # not disposable (#114552).
@@ -167,8 +175,11 @@ def fmt_size(n: float) -> str:
     return f"{n:.1f} PB"
 
 
-def track(path_str: str, category: str, silent: bool = False) -> bool:
-    """Register a file for tracking. Returns True if newly tracked."""
+def track(path_str: str, category: str, silent: bool = False, *, explicit: bool = False) -> bool:
+    """Register a file for tracking. Returns True if newly tracked.
+
+    *explicit* marks a path the user named with ``/disk-cleanup track``; see ``guess_category``.
+    """
     if category not in ALLOWED_CATEGORIES:
         _log(f"WARN: unknown category '{category}', using 'other'")
         category = "other"
@@ -189,8 +200,11 @@ def track(path_str: str, category: str, silent: bool = False) -> bool:
     tracked = load_tracked()
     if any(item["path"] == str(path) for item in tracked):
         return False
-    tracked.append({"path": str(path), "timestamp": datetime.now(UTC).isoformat(),
-                    "category": category, "size": size})
+    entry = {"path": str(path), "timestamp": datetime.now(UTC).isoformat(),
+             "category": category, "size": size}
+    if explicit:
+        entry["explicit"] = True
+    tracked.append(entry)
     save_tracked(tracked)
     _log(f"TRACKED: {path} ({category}, {fmt_size(size)})")
     if not silent:
@@ -275,9 +289,11 @@ def _delete_item(item: dict) -> Optional[str]:
     return None
 
 
-# Stored categories re-validated against guess_category() before use: old tracked.json entries
-# may carry "cron-output" for control-plane files or "test" for files under protected trees.
-_STALE_SKIP_NOTE = {"cron-output": "", "test": " — under protected tree"}
+def _stale(item: dict, p: Path) -> bool:
+    """True when a stored entry no longer qualifies for its category: tracked.json from older versions
+    may carry "cron-output" for control-plane files or "test" for the user's own files."""
+    cat = item["category"]
+    return cat in ("cron-output", "test") and guess_category(p, explicit=item.get("explicit") is True) != cat
 
 
 def dry_run() -> tuple[list[dict], list[dict]]:
@@ -285,8 +301,8 @@ def dry_run() -> tuple[list[dict], list[dict]]:
     auto, prompt = [], []
     for item, p, age in _live_items(load_tracked(), datetime.now(UTC)):
         cat = item["category"]
-        # Stale cron-output entries and protected dirs are skipped by quick(); omit them here too.
-        if (cat == "cron-output" and guess_category(p) != "cron-output") or _is_protected_dir(p):
+        # Stale entries and protected dirs are skipped by quick(); omit them here too.
+        if _stale(item, p) or _is_protected_dir(p):
             continue
         if _is_auto_delete(cat, age):
             auto.append(item)
@@ -302,9 +318,9 @@ def quick() -> dict[str, Any]:
     errors: list[str] = []
     for item, p, age in _live_items(load_tracked(), datetime.now(UTC), log_stale=True):
         cat = item["category"]
-        if cat in _STALE_SKIP_NOTE and (re_cat := guess_category(p)) != cat:
+        if _stale(item, p):
             # Misclassified stale entry — drop it rather than delete the file.
-            _log(f"SKIP stale {cat} entry: {p} (re-classified as {re_cat!r}{_STALE_SKIP_NOTE[cat]})")
+            _log(f"SKIP stale {cat} entry: {p} (not disposable; removed from tracking)")
             continue
         # Hard safety net even if re-validation above somehow let it through.
         if _is_protected_cron_path(p):
@@ -337,12 +353,12 @@ def _subdirs(dirpath: Path, exclude: frozenset) -> list[Path]:
 
 
 def _sweep_empty_dirs(hermes_home: Path) -> int:
-    """Remove empty dirs under HERMES_HOME without recursing into durable/heavy trees (a full
-    rglob over a checkout+venv under HERMES_HOME can stall the gateway loop for minutes).
+    """Remove empty dirs Hermes made under HERMES_HOME without recursing into user, durable or heavy
+    trees (a full rglob over a checkout+venv under HERMES_HOME can stall the gateway loop for minutes).
     Iterative post-order so parents emptied by child removal are caught."""
     removed = 0
     stack: list[tuple[Path, bool]] = [
-        (top, False) for top in _subdirs(hermes_home, _EMPTY_DIR_PROTECTED_TOP_LEVEL | _EMPTY_DIR_SWEEP_PRUNE_DIRS)]
+        (top, False) for top in _subdirs(hermes_home, frozenset()) if top.name in _EMPTY_DIR_SWEEP_TOP_LEVEL]
     while stack:
         dirpath, visited = stack.pop()
         if visited:
@@ -432,8 +448,13 @@ def _inside_git_worktree(path: Path) -> bool:
     return any((parent / ".git").exists() for parent in above) and _git_tracks(resolved)
 
 
-def guess_category(path: Path) -> Optional[str]:
-    """Category label for *path*, or None if we shouldn't track it (``post_tool_call`` hook)."""
+def guess_category(path: Path, *, explicit: bool = False) -> Optional[str]:
+    """Category label for *path*, or None if we shouldn't track it (``post_tool_call`` hook).
+
+    Under HERMES_HOME a ``test_*``/``tmp_*`` name marks scratch only for a file directly in the home
+    root. Subfolders (``scripts/``, ``workbenches/``, anything a user adds) hold the user's own files,
+    and a whole directory is never scratch. *explicit* lifts that limit for a path the user tracked.
+    """
     if not is_safe_path(path):
         return None
     with contextlib.suppress(ValueError):  # not under HERMES_HOME (/tmp/hermes-*) — name rules only
@@ -447,6 +468,8 @@ def guess_category(path: Path) -> Optional[str]:
             return "cron-output" if len(rel.parts) >= 3 and rel.parts[1] == "output" else None
         if top == "cache":
             return "temp"
+        if not explicit and (len(rel.parts) > 1 or path.is_dir()):
+            return None
     name = path.name
     if name.startswith(_TEST_PATTERNS) or name.endswith(_TEST_SUFFIXES):
         # Git-owned trees manage their own files: never classify a test_* there as disposable,
